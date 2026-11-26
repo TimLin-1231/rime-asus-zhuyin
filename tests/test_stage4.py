@@ -8,7 +8,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
 from rime_harness import open_rime  # noqa: E402
 from zhuyin import reading_keys  # noqa: E402
 
@@ -63,6 +64,21 @@ def main() -> int:
     # is the language model's call.
     check("after committing 機器, exactly three next words are offered", len(preds) == 3,
           f"{len(preds)} predictions: {preds}")
+
+    # Which words: the first three of the last whole word's line in
+    # opencc/asus_next_word (built from the language model), not completions
+    # of its last character (我今天晚上 used to offer 面 午 升時間, from 上).
+    table = {}
+    for line in (ROOT / "rime" / "opencc" / "asus_next_word.txt").read_text(encoding="utf-8").splitlines():
+        word, _, nexts = line.partition("\t")
+        table[word] = nexts.split(" ")
+    for keys, text, last in (("rup wu0 ", "今天", "今天"), ("ji3rup wu0 j03g;4", "我今天晚上", "晚上")):
+        r.clear(); r.type(keys); r.key("Return"); s = r.snapshot()
+        got = [c for _, c in s.candidates]
+        check(f"after committing {text}, the next words of {last} are offered",
+              s.committed == text and got == table.get(last, [])[:3],
+              f"committed={s.committed!r} offered={got} table={table.get(last, [])[:3]}")
+    r.clear(); r.type(JIQI); r.key("Return"); s = r.snapshot()
 
     r.key("Tab"); s = r.snapshot()
     check("Tab accepts the first prediction", len(preds) >= 1 and s.committed == "機器" + preds[0],

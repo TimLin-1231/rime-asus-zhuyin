@@ -4,6 +4,7 @@
   rime/opencc/asus_en_prefix.*   prefix -> best completions (rank:word ...)
   rime/opencc/asus_en_fix.*      spelling correction keys -> words (rank:word ...)
   rime/opencc/asus_en_follow.*   English word -> the words that most often follow it
+  rime/opencc/asus_next_word.*   Chinese word -> likely next words (from zh-hant-t-essay-bgw.gram)
   rime/lua/asus_zhuyin_data.lua  Dachen key strings of valid Zhuyin syllables
 
 English source: easy_en.dict.yaml from the old Weasel folder (its weight is
@@ -374,8 +375,111 @@ def build_seg_table(cc_dir: Path, personal_words: bool = True) -> int:
     return len(lines)
 
 
+# Next words after a commit (lua/asus_predict.lua). The collocations of the
+# older Rime language model (lotem/rime-octagram-data, LGPL-3.0; fetched by
+# tools/fetch_models.py, not shipped): Wanxiang's values hardly tell a likely
+# next word from an unlikely one (今天+天氣 18.40, 今天+可以 18.21).
+NEXT_WORD_GRAM = ROOT / "rime" / "zh-hant-t-essay-bgw.gram"
+NEXT_WORD_TOP = 8      # next words kept per word
+NEXT_WORD_FREQ = 0.0   # weight of log(McBopomofo count) of the next word in its score
+
+
+def gram_entries(path: Path, max_chars: int = 4) -> dict[str, int]:
+    """Every key of 2 to max_chars Chinese characters (U+4000..U+9FFF) in an
+    octagram .gram file, with its stored value (log weight x 10000).
+
+    The file is Metadata {char format[32]; u32 checksum; u32 size; i32
+    offset of the array from this field} and a darts-clone double array of
+    `size` 32-bit units; keys are librime-octagram's encoding of the text:
+    a character c becomes the bytes (c >> 8) + 0x40, c & 0xFF (0xE1, (c >> 8)
+    + 0x40 when the low byte is 0). Walked breadth first with numpy."""
+    import numpy as np
+
+    with path.open("rb") as f:
+        head = f.read(44)
+    if not head.startswith(b"Rime::Grammar/"):
+        raise ValueError(f"{path}: not a Rime grammar file")
+    size = int.from_bytes(head[36:40], "little")
+    rel = int.from_bytes(head[40:44], "little", signed=True)
+    arr = np.fromfile(path, dtype="<u4", count=size, offset=40 + rel).astype(np.int64)
+
+    def child_base(nodes):
+        u = arr[nodes]
+        return nodes ^ ((u >> 10) << ((u & 512) >> 6))
+
+    first = list(range(0x80, 0xE0)) + [0xE1]  # first byte of a character
+    nodes = np.zeros(1, dtype=np.int64)
+    keys = np.zeros(1, dtype=np.uint64)  # the key bytes so far, big-endian (8 fit)
+    found: dict[str, int] = {}
+    for depth in range(2 * max_chars):
+        base = child_base(nodes)
+        new_nodes, new_keys = [], []
+        for c in (first if depth % 2 == 0 else range(1, 256)):
+            child = base ^ c
+            inside = np.nonzero(child < size)[0]
+            hit = inside[(arr[child[inside]] & 0x800000FF) == c]
+            new_nodes.append(child[hit])
+            new_keys.append((keys[hit] << np.uint64(8)) | np.uint64(c))
+        nodes, keys = np.concatenate(new_nodes), np.concatenate(new_keys)
+        if depth % 2 == 0 or depth < 3:
+            continue
+        leaf = ((arr[nodes] >> 8) & 1) == 1
+        values = arr[child_base(nodes[leaf])] & 0x7FFFFFFF
+        n = depth + 1
+        for k, v in zip(keys[leaf].tolist(), values.tolist()):
+            b = k.to_bytes(n, "big")
+            chars = []
+            for i in range(0, n, 2):
+                chars.append(chr((b[i + 1] - 0x40) << 8) if b[i] == 0xE1
+                             else chr(((b[i] - 0x40) << 8) | b[i + 1]))
+            found["".join(chars)] = v
+    return found
+
+
+def build_next_word_table(cc_dir: Path, freq: float = NEXT_WORD_FREQ, top: int = NEXT_WORD_TOP,
+                          entries: dict[str, int] | None = None) -> int:
+    """Word -> the words that most likely follow it, best first, as an
+    OpenCC text dict (opencc/asus_next_word.*): word<TAB>next1 next2 ...
+
+    Every key A+B of the language model (2-4 characters) where A and B are
+    McBopomofo words (single characters included) gives B after A, scored by
+    the key's value plus freq x log(count of B); the best score of B wins."""
+    import math
+
+    if entries is None:
+        if not NEXT_WORD_GRAM.exists() or not MCB_DIR.exists():
+            return 0
+        entries = gram_entries(NEXT_WORD_GRAM)
+    occ: dict[str, int] = {}
+    for line in (MCB_DIR / "phrase.occ").read_text(encoding="utf-8").splitlines():
+        word, _, n = line.rpartition(" ")
+        if word and n.isdigit() and all("㐀" <= ch <= "鿿" for ch in word):
+            occ[word] = max(occ.get(word, 0), int(n))
+    follow: dict[str, dict[str, float]] = {}
+    for key, value in entries.items():
+        for j in range(1, len(key)):
+            a, b = key[:j], key[j:]
+            if a in occ and b in occ:
+                score = value / 10000 + freq * math.log(occ[b] + 1)
+                d = follow.setdefault(a, {})
+                if score > d.get(b, -1e9):
+                    d[b] = score
+    lines = []
+    for a in sorted(follow, key=lambda s: s.encode()):
+        best = sorted(follow[a].items(), key=lambda kv: (-kv[1], kv[0]))[:top]
+        lines.append(f"{a}\t{' '.join(w for w, _ in best)}")
+    (cc_dir / "asus_next_word.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (cc_dir / "asus_next_word.json").write_text(
+        '{\n  "name": "asus_next_word (GENERATED by tools/build_lang_data.py)",\n'
+        '  "segmentation": {"type": "mmseg", "dict": {"type": "text", "file": "asus_next_word.txt"}},\n'
+        '  "conversion_chain": [{"dict": {"type": "text", "file": "asus_next_word.txt"}}]\n}\n',
+        encoding="utf-8")
+    return len(lines)
+
+
 OPENCC_DICT = ROOT / "third_party" / "opencc-build" / "src" / "tools" / "Release" / "opencc_dict.exe"
-CC_NAMES = ["asus_en", "asus_en_prefix", "asus_en_fix", "asus_en_follow", "asus_next", "asus_seg", "asus_tw"]
+CC_NAMES = ["asus_en", "asus_en_prefix", "asus_en_fix", "asus_en_follow", "asus_next", "asus_next_word",
+            "asus_seg", "asus_tw"]
 
 
 def to_ocd2(cc_dir: Path) -> int:
@@ -504,11 +608,13 @@ def main() -> None:
     (args.out / "lua" / "asus_zhuyin_data.lua").write_text(lua, encoding="utf-8")
     n_follow = build_follow_table(words, cc_dir)
     n_next = build_next_table(cc_dir, personal) if MCB_DIR.exists() else 0
+    n_next_word = build_next_word_table(cc_dir)
     n_seg = build_seg_table(cc_dir, personal) if MCB_DIR.exists() else 0
     n_tw = build_tw_table(cc_dir) if MCB_DIR.exists() else 0
     n_bin = to_ocd2(cc_dir)
     print(f"english: {len(words)} words; zhuyin: {len(toned)} toned, "
           f"{len(toneless)} toneless, {len(prefixes)} prefixes; next-word prefixes: {n_next}; "
+          f"words with next words: {n_next_word}; "
           f"segmentation words: {n_seg}; spelling keys: {n_fix}; Taiwan word fixes: {n_tw}; "
           f"English words with followers: {n_follow}; binary dicts: {n_bin}")
 

@@ -1,0 +1,2 @@
+{"time": "2026-11-26T10:33:02", "rev": "54b915b+dirty", "note": "next words: old prefix table on held-out (before), first look at this new set", "sets": ["zh_next_test"], "variants": ["asus-raw"], "earlier": {"zh_next_test": 0}, "saved": false, "errors": 0}
+{"time": "2026-11-26T10:33:47", "rev": "54b915b+dirty", "note": "next words: asus_next_word table on held-out (after)", "sets": ["zh_next_test"], "variants": ["asus-raw"], "earlier": {"zh_next_test": 1}, "saved": true, "errors": 0}

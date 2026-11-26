@@ -31,7 +31,7 @@ names are kept for compatibility with existing learned data.
 | [SymSpell](https://github.com/wolfgarbe/SymSpell) `frequency_dictionary_en_82_765.txt`, `frequency_bigramdictionary_en_243_342.txt` | MIT (made from Google Books Ngram, CC BY 3.0, and SCOWL) | English word ranks and follower words; `third_party/symspell/` | no |
 | [easy_en (rime-easy-en)](https://github.com/BlindingDark/rime-easy-en) `easy_en.dict.yaml` | LGPL-3.0 (its word list credits ECDICT, MIT) | English lexicon for mixed input and suggestions (`tools/build_lang_data.py`) | no |
 | wanxiang-lts-zh-hant.gram ([RIME-LMDG](https://github.com/amzxyz/RIME-LMDG), amzxyz) | CC-BY-4.0 | language model (`rime/grammar.yaml`); downloaded by `tools/fetch_models.py` or the settings app | no |
-| zh-hant-t-essay-bgw.gram ([rime-octagram-data](https://github.com/lotem/rime-octagram-data)) | see upstream | older language model, optional | no |
+| zh-hant-t-essay-bgw.gram ([rime-octagram-data](https://github.com/lotem/rime-octagram-data)) | LGPL-3.0 | older language model; its collocations are the source of the next-word table `opencc/asus_next_word.*` (`tools/build_lang_data.py`; the table ships in the DaoHui package, the .gram does not) | no |
 | Taiwan Ministry of Education dictionaries (國語辭典簡編本、重編本、成語典) | CC BY-ND 3.0 TW: no derivatives may be distributed | local only: `rime/terra_pinyin.tw.dict.yaml` and the readings used to make evaluation key sequences; never committed or packaged (`tools/package_daohui_data.py --check` enforces it) | no |
 | [OpenCC](https://github.com/BYVoid/OpenCC) 1.1.9 | Apache-2.0 | `opencc_dict` builds the `rime/opencc/*.ocd2` tables (built from source in `third_party/`) | no |
 

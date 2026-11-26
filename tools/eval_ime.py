@@ -74,6 +74,10 @@ Sets
             it, could belong to either side (tim + 改 / time + 矮, tests/eval/en_edge*.txt)
   english_next / english_next_test  English mode, a word and Space: Next1 /
             Next3 = the expected next word is offered first / among the three
+  zh_next / zh_next_test  the start of a sentence (sentences*.tsv, cut at word
+            boundaries by tools/make_eval_set.py next) committed with Enter:
+            Next1 / Next3 = the next word of the sentence is the first / among
+            the three predictions; ms/commit = that Enter
   dev_partial  partial inputs of dev sentences ending on a digit key; Digits =
             share whose preview shows a digit (a number leaking into Chinese)
   words     tests/eval/private/asus_words.tsv (personal ASUS dictionary), if present
@@ -289,6 +293,14 @@ def build_sets() -> dict[str, list[tuple[str, str]]]:
             sets[stem] = [tuple(line.split("\t")[:2]) for line in
                           path.read_text(encoding="utf-8").splitlines()
                           if line.strip() and not line.startswith("#")]
+    # Next words after a commit (tools/make_eval_set.py next): the keys of
+    # the start of a sentence, committed with Enter -> the word after it.
+    for stem in ("zh_next", "zh_next_test"):
+        path = EVAL / f"{stem}.tsv"
+        if path.exists():
+            sets[stem] = [(cols[0], cols[2]) for cols in
+                          (line.split("\t") for line in path.read_text(encoding="utf-8").splitlines())
+                          if len(cols) >= 3]
     # The same words in Chinese mode: a word, then Space.
     for stem in ("autofix", "autofix_test"):
         if stem in sets:
@@ -490,12 +502,23 @@ def worker(variant: str, sets_json: str) -> None:
                 if schema == "asus_zhuyin":
                     rime.key("Down")  # expand the compact bubble to a full page
                 page = [c for c, _ in rime.snapshot().candidates]
+            elif name.startswith("zh_next"):
+                # Enter commits the context; the bubble then offers the next
+                # words (asus_predict.lua: empty text, the word as comment).
+                t1 = time.perf_counter()
+                rime.key("Return")
+                commit_ms = (time.perf_counter() - t1) * 1000
+                final = "".join(rime.committed)
+                page = [comment for text, comment in rime.snapshot().candidates if text == ""]
+                rime.clear()
             elif name not in ("dev_partial", "dev_toneless"):
                 # What the user gets: Enter commits (and decides what digit
                 # keys at the very end were, asus_lang.finalize).
                 rime.key("Return")
                 final = "".join(rime.committed)
             res.append({"preview": preview, "final": final, "page": page, "ms_per_key": dt_ms})
+            if name.startswith("zh_next"):
+                res[-1]["commit_ms"] = commit_ms
         out[name] = res
     rime.close()
     report_health(content)
@@ -575,6 +598,15 @@ def score(name: str, cases: list[tuple[str, str]], res: list[dict], counts: dict
         n3 = sum(t in p[:3] for (_, t), p in zip(cases, pages))
         m = {"n": n, "Next1": n1 / n, "Next3": n3 / n, "ms/key": m["ms/key"]}
         c = {"Next1": [n1, n], "Next3": [n3, n]}
+    elif name.startswith("zh_next"):
+        # Next1: Tab accepts the right word; Next3: it is among the three.
+        # ms/commit: the Enter that commits the context and predicts.
+        pages = [r["page"] for r in res]
+        n1 = sum(p[:1] == [t] for (_, t), p in zip(cases, pages))
+        n3 = sum(t in p[:3] for (_, t), p in zip(cases, pages))
+        m = {"n": n, "Next1": n1 / n, "Next3": n3 / n, "ms/key": m["ms/key"],
+             "ms/commit": statistics.mean(r["commit_ms"] for r in res)}
+        c = {"Next1": [n1, n], "Next3": [n3, n]}
     elif name.startswith("english"):
         # Guesses = English candidates other than the typed letters, in menu
         # order. Guess1/Guess3: expected word first / in the first three (for
@@ -616,6 +648,8 @@ def case_flags(name: str, cases: list[tuple[str, str]], res: list[dict]) -> str:
             ok = not re.search(r"[0-9]", r["preview"])
         elif name.startswith("english_next"):
             ok = [w.lower() for w in r["page"]][:1] == [t]
+        elif name.startswith("zh_next"):
+            ok = r["page"][:1] == [t]
         elif name.startswith("english") and not name.startswith("english_next"):
             k = k.split(" ")[-1]
             if k == t:
@@ -674,7 +708,7 @@ def previous_runs(set_hash: str) -> dict[str, dict]:
 
 
 def fmt(v: float, key: str) -> str:
-    return f"{v:.2f}" if key == "ms/key" else f"{v * 100:.1f}%"
+    return f"{v:.2f}" if key.startswith("ms/") else f"{v * 100:.1f}%"
 
 
 def heldout_history() -> dict[str, set[str]]:
@@ -776,6 +810,8 @@ def main() -> None:
                 if name.startswith("english_next"):  # the words offered after `keys`
                     offered = [w.lower() for w in r["page"][:3]]
                     got = text if text in offered else f"{keys} + [{' '.join(offered)}]"
+                if name.startswith("zh_next"):  # first word offered after the committed context
+                    got = text if r["page"][:1] == [text] else f"{r['final']} + [{' '.join(r['page'][:3])}]"
                 if got != text:
                     failures.append((variant, name, text, got))
 
@@ -786,7 +822,7 @@ def main() -> None:
     base = records[0]["variant"]
     for name in sets:
         keys = list(records[0]["metrics"][name].keys() - {"n"})
-        keys.sort(key=["SentAcc", "CharAcc", "PartAcc", "Lower", "Caps", "ASCII", "Digits", "Guess1", "Guess3", "Keep", "Fix", "Wrong", "FalseFix", "Next1", "Next3", "Top1", "Top9", "ms/key"].index)
+        keys.sort(key=["SentAcc", "CharAcc", "PartAcc", "Lower", "Caps", "ASCII", "Digits", "Guess1", "Guess3", "Keep", "Fix", "Wrong", "FalseFix", "Next1", "Next3", "Top1", "Top9", "ms/key", "ms/commit"].index)
         lines.append(f"### {name} (n={records[0]['metrics'][name]['n']})")
         lines.append("| variant | " + " | ".join(keys) + " |")
         lines.append("|---|" + "---:|" * len(keys))

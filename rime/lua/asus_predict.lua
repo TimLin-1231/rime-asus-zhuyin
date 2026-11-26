@@ -12,9 +12,15 @@
 --     "⇥ continuation"; Tab commits conversion + continuation (autocomplete).
 --   * An unfinished English word shows "⇥ word" (asus_lang.lua); Tab completes it.
 --
--- Data: opencc/asus_next.json (prefix -> continuations, best first), built by
--- tools/build_lang_data.py from McBopomofo phrases + personal words. Only the
--- last few committed characters are kept, in memory, never written to disk.
+-- Data, built by tools/build_lang_data.py:
+--   after a commit   opencc/asus_next_word.json (word -> next words, best
+--                    first), from the collocations of the older Rime language
+--                    model (zh-hant-t-essay-bgw); looked up with the last
+--                    whole word of the committed text (opencc/asus_seg)
+--   autocomplete     opencc/asus_next.json (prefix -> continuations), from
+--                    McBopomofo phrases + personal words
+-- Learned next words (lua/asus_learn.lua) come first in both. Only the last
+-- few committed characters are kept, in memory, never written to disk.
 --
 -- processor  lua_processor@*asus_predict*processor  (first processor)
 -- The option "prediction" (switch) turns it off.
@@ -26,18 +32,23 @@ local XK_Shift_L, XK_Shift_R, XK_Control_L, XK_Control_R = 0xffe1, 0xffe2, 0xffe
 local learn = require("asus_learn")
 
 local TAG = "prediction"
-local MAX_PREFIX = 4   -- characters of committed text used as the key
+local MAX_PREFIX = 4   -- characters of text used as the key of asus_next
+local HISTORY = 8      -- committed characters kept (enough to cut off the last word)
 local SHOW = 3         -- predictions offered
 
-local next_cc
+local next_cc, word_cc, seg_cc
+
+local function open_cc(name)
+  local ok, cc = pcall(Opencc, name)
+  return ok and cc or false
+end
 
 -- Loading the OpenCC text dict takes ~140 ms; done at session start (init)
 -- instead of on the first keystroke that needs it, which was a visible hitch.
 local function load_next()
-  if next_cc == nil then
-    local ok, cc = pcall(Opencc, "asus_next.json")
-    next_cc = ok and cc or false
-  end
+  if next_cc == nil then next_cc = open_cc("asus_next.json") end
+  if word_cc == nil then word_cc = open_cc("asus_next_word.json") end
+  if seg_cc == nil then seg_cc = open_cc("asus_seg.json") end
 end
 
 local function lookup(key)
@@ -83,6 +94,45 @@ local function predict(text, limit, min_len)
   return out
 end
 
+-- The last word of text as opencc/asus_seg cuts it (我今天晚上 -> 晚上).
+local function last_word(text)
+  load_next()
+  if not seg_cc or text == "" then return nil end
+  local last
+  for w in (seg_cc:convert(text) or ""):gmatch("[^|]+") do last = w end
+  return last
+end
+
+-- Next words after committed text: the learned ones first, then the
+-- language model's for its last whole word. Not the prefix table: after a
+-- whole word it completes the word's last character into another word
+-- (晚上 -> 上 -> 上面), which is hardly ever what comes next. tools/eval_ime.py
+-- zh_next (dev, 409): next word first 1 -> 22, among the three 3 -> 44;
+-- held out (431): 3 -> 19, 7 -> 32. Looking up the last 1-3 characters
+-- instead of the last word gave 25 of 409 among the three (offline).
+-- asus_predict/next_word_table: false goes back to the prefix table (evaluation).
+local use_word_table = true
+
+local function predict_next(text, limit)
+  if not use_word_table then return predict(text, limit) end
+  local out, seen = {}, {}
+  for _, w in ipairs(learn.predict(text, limit, 1)) do
+    seen[w] = true
+    out[#out + 1] = w
+  end
+  if #out >= limit then return out end
+  local last = last_word(text)
+  local forms = last and word_cc and word_cc:convert_word(last)
+  for _, w in ipairs(forms or {}) do
+    if not seen[w] and not learn.banned(w) then
+      seen[w] = true
+      out[#out + 1] = w
+      if #out >= limit then break end
+    end
+  end
+  return out
+end
+
 local function is_cjk_text(s)
   local any = false
   for _, cp in utf8.codes(s) do
@@ -120,13 +170,14 @@ local processor = {}
 
 function processor.init(env)
   load_next()
+  use_word_table = env.engine.schema.config:get_bool("asus_predict/next_word_table") ~= false
   local ctx = env.engine.context
   env.history = ""
   env.pending = false
   env.commit_conn = ctx.commit_notifier:connect(function(c)
     local text = c:get_commit_text() or ""
     if is_cjk_text(text) then
-      env.history = tail_chars(env.history .. text, MAX_PREFIX)
+      env.history = tail_chars(env.history .. text, HISTORY)
       env.pending = true
     else
       env.history, env.pending = "", false
@@ -136,7 +187,7 @@ function processor.init(env)
     if not env.pending or c.input ~= "" or not c.composition:empty() then return end
     env.pending = false
     if c:get_option("ascii_mode") or not c:get_option("prediction") then return end
-    local words = predict(env.history, SHOW)
+    local words = predict_next(env.history, SHOW)
     if #words > 0 then show(c, words) end
   end)
 end
@@ -147,9 +198,9 @@ local function commit_and_predict(env, text)
   local ctx = env.engine.context
   env.engine:commit_text(text)
   learn.committed(text)  -- (the left context of the next composition there)
-  env.history = tail_chars(env.history .. text, MAX_PREFIX)
+  env.history = tail_chars(env.history .. text, HISTORY)
   if ctx:get_option("prediction") then
-    local words = predict(env.history, SHOW)
+    local words = predict_next(env.history, SHOW)
     if #words > 0 then show(ctx, words) end
   end
 end
@@ -235,4 +286,5 @@ function processor.func(key, env)
   return kNoop
 end
 
-return { processor = processor, complete = complete, predict = predict, show = show }
+return { processor = processor, complete = complete, predict = predict, predict_next = predict_next,
+         show = show }

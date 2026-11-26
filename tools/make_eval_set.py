@@ -3,6 +3,7 @@
   tests/eval/sentences.txt  -> tests/eval/sentences.tsv       (dev set)
   tests/eval/sentences_test.txt -> sentences_test.tsv           (held-out test set)
   UserDictionary.txt (ASUS export, personal) -> tests/eval/private/asus_words.tsv
+  `make_eval_set.py next`: sentences*.tsv -> zh_next*.tsv (next-word cases only)
 
 TSV columns: keys, zhuyin (for human review), expected text, category.
 """
@@ -147,6 +148,50 @@ def build_learn(stem: str) -> int:
     return len(rows)
 
 
+TONES = " 6347"
+
+
+def _segment(text: str, words: set[str], longest: int = 8) -> list[str]:
+    """Forward maximum matching (what OpenCC's mmseg does with asus_seg)."""
+    out, i = [], 0
+    while i < len(text):
+        for n in range(min(longest, len(text) - i), 0, -1):
+            if n == 1 or text[i:i + n] in words:
+                out.append(text[i:i + n])
+                i += n
+                break
+    return out
+
+
+def build_next(src: str, out: str) -> int:
+    """Next-word cases from a sentence set: TSV keys of the start of the
+    sentence, that start, the word that follows it. Only sentences of Chinese
+    characters, one syllable each; words as rime/opencc/asus_seg cuts them
+    (tools/build_lang_data.py builds it)."""
+    seg = ROOT / "rime" / "opencc" / "asus_seg.txt"
+    words = {line.split("\t", 1)[0] for line in seg.read_text(encoding="utf-8").splitlines()}
+    rows = []
+    for line in (EVAL / f"{src}.tsv").read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        keys, _, text, *_ = line.split("\t")
+        syl, cur = [], ""
+        for k in keys:
+            cur += k
+            if k in TONES:
+                syl.append(cur)
+                cur = ""
+        if cur or len(syl) != len(text) or not all("㐀" <= ch <= "鿿" for ch in text):
+            continue
+        ws = _segment(text, words)
+        done = 0
+        for i, w in enumerate(ws[:-1]):
+            done += len(w)
+            rows.append(f"{''.join(syl[:done])}\t{text[:done]}\t{ws[i + 1]}")
+    (EVAL / f"{out}.tsv").write_text("\n".join(rows) + "\n", encoding="utf-8")
+    return len(rows)
+
+
 def build_asus_words() -> int:
     src = ROOT / "UserDictionary.txt"
     if not src.exists():
@@ -166,6 +211,10 @@ def build_asus_words() -> int:
 
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
+    if sys.argv[1:] == ["next"]:  # only the next-word sets (from the .tsv sentence sets)
+        print("next words dev:", build_next("sentences", "zh_next"))
+        print("next words test (held out):", build_next("sentences_test", "zh_next_test"))
+        sys.exit(0)
     print("dev sentences:", build_sentences("sentences"))
     print("test sentences (held out):", build_sentences("sentences_test"))
     print("mixed dev:", build_mixed("mixed"))

@@ -31,6 +31,7 @@
 - Mac：鼠鬚管 1.1.2，librime 1.16；版本號＝`876adeb` 之後的 commit 數。
 - 更新資訊在 `update/`：`appcast.xml`（Windows 0.17.4.19）、`appcast-macos-app.xml` 與 `appcast-macos.xml`（Mac 1.1.2.29）。
 - 語言模型：萬象 LTS 2026-10-06 版，410,679,340 bytes，從我們自己的 Release 下載並比對 SHA-256。
+- 送出後的下一詞（2026-11-26，`rime/` 已改、還沒重新部署）：`opencc/asus_next_word` 由 `zh-hant-t-essay-bgw.gram` 的搭配建出（`tools/build_lang_data.py`），用最後一個完整的詞查；評估 `eval_ime.py --sets zh_next`［替身］。
 
 ## 開發環境
 
