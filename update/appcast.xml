@@ -15,6 +15,27 @@
     <description>島輝輸入法 Windows 版更新</description>
     <language>zh-TW</language>
     <item>
+      <title>島輝 0.17.4.20</title>
+      <pubDate>Fri, 27 Nov 2026 01:46:00 +0000</pubDate>
+      <sparkle:version>0.17.4.20</sparkle:version>
+      <sparkle:shortVersionString>0.17.4.20</sparkle:shortVersionString>
+      <sparkle:releaseNotesLink xml:lang="zh-TW">https://github.com/TimLin-1231/daohui-weasel/releases/tag/v0.17.4.20</sparkle:releaseNotesLink>
+      <description><![CDATA[
+        <ul>
+          <li>修正：按 Caps Lock 切換中英之後，有時那個程式的按鍵都原樣送出（整段英數字或打不出字，指示器還是「中」）</li>
+          <li>修正：伺服器重新啟動或同步之後，第一次打字卡約一秒</li>
+          <li>按鍵在中文模式被直接交給程式時會記下原因；伺服器紀錄保留 7 天</li>
+        </ul>
+      ]]></description>
+      <enclosure url="https://github.com/TimLin-1231/daohui-weasel/releases/download/v0.17.4.20/daohui-0.17.4.20-installer.exe"
+                 sparkle:version="0.17.4.20"
+                 sparkle:os="windows"
+                 sparkle:installerArguments="/S"
+                 length="17702419"
+                 type="application/octet-stream"
+                 daohui:sha256="44f20e0a71ab65b0b884e688002d6837734a543fc519a076b1ca61f005f1fe6b" />
+    </item>
+    <item>
       <title>島輝 0.17.4.19</title>
       <pubDate>Thu, 19 Nov 2026 14:30:00 +0000</pubDate>
       <sparkle:version>0.17.4.19</sparkle:version>
