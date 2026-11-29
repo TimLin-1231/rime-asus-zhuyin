@@ -5,7 +5,7 @@
 ## 進行中：中文模式卻把按鍵原樣送出（OPEN.md 的 A5、A7），等使用者在真的程式裡試
 
 - 症狀：Chrome、Claude 桌面版、Word 打字時整段變英數字或打不出字，指示器顯示「中」，要切輸入法才好。找到三條路，都改了，都還沒在真的程式裡驗證：
-  - Caps Lock 燈亮著時 librime 把每個鍵交給程式（`good_old_caps_lock`）。11-27 再發生時，按一下 Caps Lock 就好了［真實程式：使用者，2026-11-27］。`rime/lua/asus_caps.lua` 改成和華碩一樣：Windows 中文模式燈亮著照樣打中文；Caps Lock 鍵只切燈、不切中英，由 `asus_shift` 交給程式。`tests/test_caps_lock.py` 修正前 6/10。11-28 提交前審查（五個角度，每項兩人反駁）沒有發現會當掉或打錯字的問題，改了寫錯的註解與文件，測試補到 24 項：兩種顯示模式 24/24（`20261128T235633Z-fe6b313-dirty.json`）；13 個故意弄壞的版本（`CAPS_LOCK_MUTANT`，`20261128T235709Z` 到 `20261128T235810Z`）都讓目標檢查失敗，24 項每項至少失敗過一次；全部測試 76/76（`20261128T235833Z-fe6b313-dirty.json`，有點名這個檔）［替身］。新開的記事本開著 Caps Lock 打 `su3cl3` 得到「你好」［真實程式：記事本，使用者，2026-11-28］。**還沒提交**：等使用者同意。
+  - Caps Lock 燈亮著時 librime 把每個鍵交給程式（`good_old_caps_lock`）。11-27 再發生時，按一下 Caps Lock 就好了［真實程式：使用者，2026-11-27］。`rime/lua/asus_caps.lua` 改成和華碩一樣：Windows 中文模式燈亮著照樣打中文；Caps Lock 鍵只切燈、不切中英，由 `asus_shift` 交給程式。`tests/test_caps_lock.py` 修正前 6/10。11-28 提交前審查（五個角度，每項兩人反駁）沒有發現會當掉或打錯字的問題，改了寫錯的註解與文件，測試補到 24 項：兩種顯示模式 24/24（`20261128T235633Z-fe6b313-dirty.json`）；13 個故意弄壞的版本（`CAPS_LOCK_MUTANT`，`20261128T235709Z` 到 `20261128T235810Z`）都讓目標檢查失敗，24 項每項至少失敗過一次；全部測試 76/76（`20261128T235833Z-fe6b313-dirty.json`，有點名這個檔）［替身］。新開的記事本開著 Caps Lock 打 `su3cl3` 得到「你好」［真實程式：記事本，使用者，2026-11-28］。提交在 `main` b51a514，還沒推送；安裝檔裡的資料還沒有它（OPEN.md 的 A8）。
   - 等補按的 Caps Lock 時略過所有按鍵：0.17.4.20 修好（daohui-weasel 04a7bb7）。有了 `asus_caps`，這台電腦的 Caps Lock 不再切中英，不會走到這條路。
   - 一個請求逾時後，那個程式一直把鍵原樣送出（"server late (echo)"）：0.17.4.21 修好（ec5828c）。`test\TestIpcTimeout\run.bat` 修正前 4 項失敗、修正後 24/24［替身］。
 - 0.17.4.21 已發佈（2026-11-27，Latest）：https://github.com/TimLin-1231/daohui-weasel/releases/tag/v0.17.4.21 。安裝檔 17,700,497 bytes，SHA-256 `58d38f23faf67c21bb064acdfd0362cb2843033eea21e07bda6cffe1bac8d155`，Defender 沒有發現威脅。資料沿用 11-19 的 `data_daohui`（`main` ec4ef06），更新資訊在 `main` fe6b313。
@@ -19,7 +19,7 @@
 
 ## 這台電腦上正在使用的
 
-- 島輝 Windows 0.17.4.21，裝在 `C:\Program Files\DaoHui\daohui-0.17.4`；伺服器 `DaoHuiServer.exe` 開機自動啟動，一般使用者權限、正常優先權。doctor 0 FAIL（11-28 05:36；2 項提醒：未追蹤的 `asus_caps` 兩個檔、`WEASEL_TSF_LOG`）。
+- 島輝 Windows 0.17.4.21，裝在 `C:\Program Files\DaoHui\daohui-0.17.4`；伺服器 `DaoHuiServer.exe` 開機自動啟動，一般使用者權限、正常優先權。doctor 1 FAIL（11-28 晚上：`rime/` 改了註解、還沒重新部署，功能沒變；1 項提醒 `WEASEL_TSF_LOG`）。
 - 使用者目錄＝這個 repo 的 `rime/`（`HKCU\Software\DaoHui` 的 `RimeUserDir`）。改 `rime/` 等於改正在用的輸入法，下次重新部署就上線。
 - 舊小狼毫 0.17.4.0 還裝著、還在輸入法清單裡，`RimeUserDir` 也指向 `rime/`（自動啟動已拿掉）。它的伺服器一啟動就會鎖住詞庫。使用者 11-18 同意移除，等使用者解除安裝。
 - 排程：`RimeLearnBackup`（00:30 起每 2 小時，閒置時備份，會停伺服器 1–3 秒；優先權 4）、`DaoHuiSync`（登入後與每天 12:30；優先權 4，11-18 重新登記）。最近一次備份成功：11-28 00:30。
