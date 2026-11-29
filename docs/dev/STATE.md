@@ -1,25 +1,25 @@
-# 現況（2026-11-28 改寫）
+# 現況（2026-11-29 改寫）
 
 這份每次是改寫，不是追加；80 行以內。未結事項在 `OPEN.md`。
 
 ## 進行中：中文模式卻把按鍵原樣送出（OPEN.md 的 A5、A7），等使用者在真的程式裡試
 
 - 症狀：Chrome、Claude 桌面版、Word 打字時整段變英數字或打不出字，指示器顯示「中」，要切輸入法才好。找到三條路，都改了，都還沒在真的程式裡驗證：
-  - Caps Lock 燈亮著時 librime 把每個鍵交給程式（`good_old_caps_lock`）。11-27 再發生時，按一下 Caps Lock 就好了［真實程式：使用者，2026-11-27］。`rime/lua/asus_caps.lua` 改成和華碩一樣：Windows 中文模式燈亮著照樣打中文；Caps Lock 鍵只切燈、不切中英，由 `asus_shift` 交給程式。`tests/test_caps_lock.py` 修正前 6/10。11-28 提交前審查（五個角度，每項兩人反駁）沒有發現會當掉或打錯字的問題，改了寫錯的註解與文件，測試補到 24 項：兩種顯示模式 24/24（`20261128T235633Z-fe6b313-dirty.json`）；13 個故意弄壞的版本（`CAPS_LOCK_MUTANT`，`20261128T235709Z` 到 `20261128T235810Z`）都讓目標檢查失敗，24 項每項至少失敗過一次；全部測試 76/76（`20261128T235833Z-fe6b313-dirty.json`，有點名這個檔）［替身］。新開的記事本開著 Caps Lock 打 `su3cl3` 得到「你好」［真實程式：記事本，使用者，2026-11-28］。提交在 `main` b51a514，還沒推送；0.17.4.22 安裝檔（本機建好、還沒發佈）裡有它（OPEN.md 的 A8）。
+  - Caps Lock 燈亮著時 librime 把每個鍵交給程式（`good_old_caps_lock`）。11-27 再發生時，按一下 Caps Lock 就好了［真實程式：使用者，2026-11-27］。`rime/lua/asus_caps.lua` 改成和華碩一樣：Windows 中文模式燈亮著照樣打中文；Caps Lock 鍵只切燈、不切中英，由 `asus_shift` 交給程式。`tests/test_caps_lock.py` 修正前 6/10。11-28 提交前審查（五個角度，每項兩人反駁）沒有發現會當掉或打錯字的問題，改了寫錯的註解與文件，測試補到 24 項：兩種顯示模式 24/24（`20261128T235633Z-fe6b313-dirty.json`）；13 個故意弄壞的版本（`CAPS_LOCK_MUTANT`，`20261128T235709Z` 到 `20261128T235810Z`）都讓目標檢查失敗，24 項每項至少失敗過一次；全部測試 76/76（`20261128T235833Z-fe6b313-dirty.json`，有點名這個檔）［替身］。新開的記事本開著 Caps Lock 打 `su3cl3` 得到「你好」［真實程式：記事本，使用者，2026-11-28］。提交在 `main` b51a514，隨 0.17.4.22 發佈（OPEN.md 的 A8）。
   - 等補按的 Caps Lock 時略過所有按鍵：0.17.4.20 修好（daohui-weasel 04a7bb7）。有了 `asus_caps`，這台電腦的 Caps Lock 不再切中英，不會走到這條路。
   - 一個請求逾時後，那個程式一直把鍵原樣送出（"server late (echo)"）：0.17.4.21 修好（ec5828c）。`test\TestIpcTimeout\run.bat` 修正前 4 項失敗、修正後 24/24［替身］。
-- 0.17.4.21 已發佈（2026-11-27，Latest）：https://github.com/TimLin-1231/daohui-weasel/releases/tag/v0.17.4.21 。安裝檔 17,700,497 bytes，SHA-256 `58d38f23faf67c21bb064acdfd0362cb2843033eea21e07bda6cffe1bac8d155`，Defender 沒有發現威脅。資料沿用 11-19 的 `data_daohui`（`main` ec4ef06），更新資訊在 `main` fe6b313。這台電腦 11-27 16:48 裝上它，安裝時的部署讓 `asus_caps` 和下一詞一起上線；之後到 11-28 05:36 `frontend.log` 沒有新紀錄，不知道有沒有打字，不算證據。
-- 0.17.4.22 安裝檔本機建好、還沒發佈：程式 daohui-weasel 4c9df9c（HEAD e7a0559 只多了 DATA.md），資料 main 5607637（`--check` ok；`--smoke`、`--smoke --no-gram` 都 9/9、沒有名單外的錯誤［替身］），18,499,614 bytes，SHA-256 `a087fb02…dcfa`（全文在 OPEN.md 的 A8）。測試兩種模式 76/76（`20261129T053543Z-5607637-dirty.json`，只有文件沒提交）。`main` 比 origin 多 5 個提交、daohui 多 2 個，都還沒推送。
+- 0.17.4.21 已發佈（2026-11-27）：https://github.com/TimLin-1231/daohui-weasel/releases/tag/v0.17.4.21 。安裝檔 17,700,497 bytes，SHA-256 `58d38f23faf67c21bb064acdfd0362cb2843033eea21e07bda6cffe1bac8d155`，Defender 沒有發現威脅。資料沿用 11-19 的 `data_daohui`（`main` ec4ef06），更新資訊在 `main` fe6b313。這台電腦 11-27 16:48 裝上它，安裝時的部署讓 `asus_caps` 和下一詞一起上線；之後到 11-28 05:36 `frontend.log` 沒有新紀錄，不知道有沒有打字，不算證據。
+- 0.17.4.22 已發佈（2026-11-29，Latest）：https://github.com/TimLin-1231/daohui-weasel/releases/tag/v0.17.4.22 。程式 daohui-weasel 4c9df9c（tag 在 e7a0559，只多了 DATA.md），資料 main 5607637（`--check` ok；`--smoke`、`--smoke --no-gram` 都 9/9、沒有名單外的錯誤［替身］），18,499,614 bytes，SHA-256 `a087fb02…dcfa`（全文在 OPEN.md 的 A8）。測試兩種模式 76/76（`20261129T053543Z-5607637-dirty.json`，只有文件沒提交）。`tools/check_release.py` ok，更新資訊在 `main` bca34d4。這台電腦還是 0.17.4.21。
 - 下一步（使用者）：
-  - 先重新開機，或重開 16:48 以前就開著的程式（它們還載著舊的前端）。
+  - 裝上 0.17.4.22（更新通知按「安裝更新」，會跳出 UAC），再重新開機或重開已經開著的程式（它們還載著舊的前端）。
   - A5（`su3cl3`→「你好」11-28 在記事本已確認）：開著 Caps Lock，在 Word、Chrome、Claude 桌面版各試：打 `su3` 後按 Caps Lock 再接著打；組字中按 BackSpace、Enter、方向鍵、Ctrl+V；Shift＋字母；連按兩下 Shift 切英文，打 `ok` 應該是 `OK`。以前程式在組字途中收不到 Caps Lock，現在收得到，這幾個程式還沒看過。
-  - 紀錄的正對照：在 16:48 之後開的記事本打 `su3` 再按 Caps Lock，`frontend.log` 應該多一行「server did not take it while composing」。安裝之後這個檔一行都沒寫過，要先確認它還在寫，「沒有紀錄」才能當證據。
+  - 紀錄的正對照：在裝上之後開的記事本打 `su3` 再按 Caps Lock，`frontend.log` 應該多一行「server did not take it while composing」。安裝之後這個檔一行都沒寫過，要先確認它還在寫，「沒有紀錄」才能當證據。
   - 在某個程式的語言列按「重新部署」，接著馬上打字，應該正常（A7）。
   - 結果用［真實程式：程式、誰、日期］寫進這裡和 OPEN.md。
 
 ## 這台電腦上正在使用的
 
-- 島輝 Windows 0.17.4.21，裝在 `C:\Program Files\DaoHui\daohui-0.17.4`；伺服器 `DaoHuiServer.exe` 開機自動啟動，一般使用者權限、正常優先權。doctor 1 FAIL（11-28 晚上：`rime/` 改了註解、還沒重新部署，功能沒變；1 項提醒 `WEASEL_TSF_LOG`）。
+- 島輝 Windows 0.17.4.21，裝在 `C:\Program Files\DaoHui\daohui-0.17.4`；伺服器 `DaoHuiServer.exe` 開機自動啟動，一般使用者權限、正常優先權。doctor 0 FAIL（11-29 06:54 使用者重新部署之後；1 項提醒 `WEASEL_TSF_LOG`）。
 - 使用者目錄＝這個 repo 的 `rime/`（`HKCU\Software\DaoHui` 的 `RimeUserDir`）。改 `rime/` 等於改正在用的輸入法，下次重新部署就上線。
 - 舊小狼毫 0.17.4.0 還裝著、還在輸入法清單裡，`RimeUserDir` 也指向 `rime/`（自動啟動已拿掉）。它的伺服器一啟動就會鎖住詞庫。使用者 11-18 同意移除，等使用者解除安裝。
 - 排程：`RimeLearnBackup`（00:30 起每 2 小時，閒置時備份，會停伺服器 1–3 秒；優先權 4）、`DaoHuiSync`（登入後與每天 12:30；優先權 4，11-18 重新登記）。最近一次備份成功：11-28 00:30。
@@ -32,7 +32,7 @@
 | repo | 本機 | 分支 | 最新發佈 |
 |---|---|---|---|
 | rime-asus-zhuyin（方案、Lua、工具、設定程式、更新資訊） | `D:\Document\輸入法` | `main` | 只有語言模型 `model-wanxiang-lts-20261006` |
-| daohui-weasel（Windows 前端、安裝檔） | `D:\src\daohui` | `daohui` | v0.17.4.21（2026-11-27，資料來自 `main` ec4ef06） |
+| daohui-weasel（Windows 前端、安裝檔） | `D:\src\daohui` | `daohui` | v0.17.4.22（2026-11-29，資料來自 `main` 5607637） |
 | daohui-squirrel（Mac 前端） | `D:\src\daohui-mac` | `daohui` | v1.1.2.29（2026-11-19，資料來自 `main` ec4ef06） |
 
 - 三個都是公開的。daohui-squirrel 的 `upstream`（rime/squirrel）禁止推送。
@@ -44,9 +44,9 @@
 
 - Windows：librime 1.13.1（和小狼毫 0.17.4 同一個 `rime.dll`）。版本號第 4 位要用 `DAOHUI_BUILD` 指定（commit 數已經比發佈過的小）；exe 的檔案版本一律是 0.17.4.0，實際版本看解除安裝清單。
 - Mac：鼠鬚管 1.1.2，librime 1.16；版本號＝`876adeb` 之後的 commit 數。
-- 更新資訊在 `update/`：`appcast.xml`（Windows 0.17.4.21）、`appcast-macos-app.xml` 與 `appcast-macos.xml`（Mac 1.1.2.29）。
+- 更新資訊在 `update/`：`appcast.xml`（Windows 0.17.4.22）、`appcast-macos-app.xml` 與 `appcast-macos.xml`（Mac 1.1.2.29）。
 - 語言模型：萬象 LTS 2026-10-06 版，410,679,340 bytes，從我們自己的 Release 下載並比對 SHA-256。
-- 送出後的下一詞（c701e83）：`opencc/asus_next_word` 由 `zh-hant-t-essay-bgw.gram` 的搭配建出（`tools/build_lang_data.py`），用最後一個完整的詞查；評估 `eval_ime.py --sets zh_next`［替身］。11-27 16:48 隨安裝部署上線，還沒在真的程式裡看過。打包程式到 91745ec 才帶上這張表，0.17.4.22 安裝檔裡有。
+- 送出後的下一詞（c701e83）：`opencc/asus_next_word` 由 `zh-hant-t-essay-bgw.gram` 的搭配建出（`tools/build_lang_data.py`），用最後一個完整的詞查；評估 `eval_ime.py --sets zh_next`［替身］。11-27 16:48 隨安裝部署上線，還沒在真的程式裡看過。打包程式到 91745ec 才帶上這張表，0.17.4.22 起的安裝檔裡有（0.17.4.21 以前只有舊的 `asus_next`）。
 
 ## 開發環境
 
@@ -68,7 +68,7 @@
 ## 已知壞掉的（細節與負責人在 OPEN.md）
 
 - 中文模式卻把按鍵原樣送出：三條路都改了，等使用者試（見上面「進行中」，OPEN.md 的 A5、A7）。
-- 伺服器所有 pipe 執行緒共用一個收發緩衝區：兩個程式的請求剛好同時到時，一個鍵會被吃掉、什麼都沒出現；用戶端等太久放棄後，下一個別的程式的鍵會拿到那份舊回應。已修在 0.17.4.22（見上面「進行中」），前端在晚給 edit session 的程式（Word）掉上屏字的那一半也一起修了；測試［替身］，還沒在真的程式裡看過（OPEN.md 的 A8）。
+- 伺服器所有 pipe 執行緒共用一個收發緩衝區：兩個程式的請求剛好同時到時，一個鍵會被吃掉、什麼都沒出現；用戶端等太久放棄後，下一個別的程式的鍵會拿到那份舊回應。已修在 0.17.4.22（2026-11-29 發佈，見上面「進行中」），前端在晚給 edit session 的程式（Word）掉上屏字的那一半也一起修了；測試［替身］，還沒在真的程式裡看過（OPEN.md 的 A8）。
 - 先顯示按鍵模式（使用者正在用）：小框顯示舊注音、email 提示不見，已修好並部署，還沒在真的程式裡看過。
 - 燈亮著時 F4 選單的方向鍵沒反應（`asus_caps` 管不到選單，要在前端拿掉 Caps 位元）。
 - 檢查的漏洞：建安裝檔不看資料完不完整，`--check` 不比對 Lua 開的表（11-28 審查）；daohui-weasel 的 CI 每次都是「已取消」；Mac 的 smoke 不因 librime 錯誤失敗。
