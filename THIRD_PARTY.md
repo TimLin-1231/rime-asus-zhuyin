@@ -5,7 +5,8 @@ settings app) is licensed under the GNU General Public License v3 (`LICENSE`).
 The projects below are used by it. "In git" says whether any of their files are
 committed here; everything else is downloaded or generated locally (see
 `.gitignore`, `tools/fetch_models.py`, `tools/fetch_assist.py`) and keeps its
-own licence.
+own licence. `docs/licenses/LGPL-3.0.txt` is the LGPL-3.0 text that the DaoHui
+data package includes in `DAOHUI_DATA_LICENSES.txt` for its LGPL-3.0 sources.
 
 This project is not affiliated with ASUS. It contains no ASUS code or
 dictionary data; "ASUS Smart Input" (華碩智慧輸入法) is named only to describe

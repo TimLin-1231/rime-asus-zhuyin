@@ -256,6 +256,8 @@ def bake_patch(base: str, custom: str, config_id: str, source: str) -> str:
 def licenses_text() -> str:
     mcb = (ROOT / "third_party" / "mcbopomofo" / "LICENSE.txt").read_text(encoding="utf-8").strip()
     sym = (ROOT / "third_party" / "symspell" / "LICENSE").read_text(encoding="utf-8").strip()
+    # rstrip only: the licence's title lines are centred with leading spaces.
+    lgpl = (ROOT / "docs" / "licenses" / "LGPL-3.0.txt").read_text(encoding="utf-8").rstrip()
     commit = ROOT / "third_party" / "mcbopomofo" / "SOURCE_COMMIT.txt"
     m = re.search(r"[0-9a-f]{40}", commit.read_text(encoding="utf-8")) if commit.exists() else None
     commit_s = m.group()[:12] if m else "?"
@@ -263,9 +265,13 @@ def licenses_text() -> str:
 ==============================================
 
 The schema, Lua scripts and configuration files (asus_zhuyin.schema.yaml,
-lua/*.lua, grammar.yaml, terra_pinyin.asus.dict.yaml, the DaoHui part of
-default.yaml / weasel.yaml) are part of the DaoHui input-method project
-(https://github.com/TimLin-1231/rime-asus-zhuyin), GPL-3.0.
+lua/*.lua except the generated data files below, grammar.yaml,
+terra_pinyin.asus.dict.yaml, the DaoHui part of default.yaml / weasel.yaml)
+are part of the DaoHui input-method project
+(https://github.com/TimLin-1231/rime-asus-zhuyin), GPL-3.0. The rest of
+default.yaml is the stock default.yaml of rime-prelude
+(https://github.com/rime/rime-prelude, LGPL-3.0); the rest of weasel.yaml is
+Weasel's stock weasel.yaml (https://github.com/rime/weasel, GPL-3.0).
 
 Generated data and where it comes from:
 
@@ -290,9 +296,10 @@ Generated data and where it comes from:
   The words that most likely follow a word, from the collocations of the
   language model zh-hant-t-essay-bgw.gram (rime-octagram-data by lotem,
   https://github.com/lotem/rime-octagram-data, LGPL-3.0; the model itself is
-  not included), with McBopomofo's words and frequencies (above).
+  not included), kept only where both words are in McBopomofo's word list
+  (above).
 
-* lua/asus_zhuyin_data.lua
+* lua/asus_zhuyin_data.lua, lua/asus_fix_data.lua
   Zhuyin syllables of terra_pinyin.dict.yaml (Rime, LGPL-3.0).
 
 * terra_pinyin.tw.dict.yaml, terra_pinyin.personal.dict.yaml,
@@ -314,6 +321,15 @@ McBopomofo data
 SymSpell
 ----------------------------------------------------------------------------
 {sym}
+
+----------------------------------------------------------------------------
+GNU Lesser General Public License, version 3
+(rime-prelude, rime-essay, rime-terra-pinyin, rime-easy-en and
+rime-octagram-data above. It adds permissions to the GNU General Public
+License, version 3, which covers DaoHui itself:
+https://www.gnu.org/licenses/gpl-3.0.txt)
+----------------------------------------------------------------------------
+{lgpl}
 """
 
 
