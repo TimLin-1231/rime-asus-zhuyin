@@ -50,7 +50,8 @@ flowchart TB
 
 | 階段 | 島輝的 Lua 模組（`rime/lua/`） | 做什麼 |
 |---|---|---|
-| ① processors | `asus_shift` | 連按兩下 Shift 切中英（排第一，才看得到每一個按鍵） |
+| ① processors | `asus_caps` | Windows：中文模式下 Caps Lock 燈亮著也照樣打中文，Caps Lock 不切中英（和華碩一樣；排第一，把帶 Caps 的鍵改成燈滅時的樣子再送一次） |
+| | `asus_shift` | 連按兩下 Shift 切中英（排在 `asus_caps` 之後的第一個，才看得到每一個按鍵） |
 | | `asus_fix` | Ctrl+R AI 修正 |
 | | `asus_learn` | Shift+Del 忘記學錯的字；送出時學習 |
 | | `asus_english`、`asus_email` | 英文模式的補完與拼字更正、email 提示 |

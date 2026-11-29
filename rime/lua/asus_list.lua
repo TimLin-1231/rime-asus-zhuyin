@@ -14,8 +14,9 @@
 --                      names it and the menu is built again
 --   wrap(...)          asus_compact.lua (the last filter, where the rows have
 --                      their final numbers) swaps that one candidate
---   before_key(...)    asus_shift.lua, the first processor: any key but the
---                      ones that move the highlight puts the real candidate
+--   before_key(...)    asus_shift.lua, the first processor after asus_caps
+--                      (which only re-sends a key, through it): any key but
+--                      the ones that move the highlight puts the real candidate
 --                      back first, so picking, learning and forgetting never
 --                      see the stand-in
 --
@@ -78,7 +79,8 @@ function M.restore(ctx)
   if seg and seg.menu and seg.menu:prepare(index + 1) > index then seg.selected_index = index end
 end
 
--- First thing for every key pressed (asus_shift.lua).
+-- First thing for every key pressed (asus_shift.lua; asus_caps before it
+-- only re-sends a key).
 function M.before_key(key, ctx)
   if (ctx:get_property(HL) or "") == "" then return end
   local code = key.keycode

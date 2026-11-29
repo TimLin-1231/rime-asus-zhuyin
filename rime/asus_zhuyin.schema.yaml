@@ -24,7 +24,8 @@ schema:
 
 engine:
   processors:
-    - lua_processor@*asus_shift  # double-tap Shift; must see every key, so first
+    - lua_processor@*asus_caps  # Windows: Chinese mode types as if the Caps Lock light were off
+    - lua_processor@*asus_shift  # double-tap Shift; must see every key (asus_caps re-sends what it changes)
     - lua_processor@*asus_fix*processor  # Ctrl+R: AI correction (the front end asks the model)
     - lua_processor@*asus_learn*processor  # Shift/Ctrl+Delete forgets; learns on commit
     - lua_processor@*asus_english*processor  # English mode: words with guesses

@@ -1335,7 +1335,8 @@ local segmentor = {}
 local GUARD_REWINDS, GUARD_SECONDS = 300, 1.0
 -- A loop slower than that would never reach the count before the second is
 -- over, so rewinds are also counted per key event: asus_shift.lua, the
--- first processor, calls key_tick() for every key pressed, and no key needs
+-- first processor after asus_caps (which only re-sends a key, through it),
+-- calls key_tick() once for every key pressed, and no key needs
 -- GUARD_PER_KEY rewinds (moving the editing cursor, the most, takes a few).
 local GUARD_PER_KEY = 100
 local key_serial = 0  -- one Lua state per process, keys arrive one at a time

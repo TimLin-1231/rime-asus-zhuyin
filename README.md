@@ -71,7 +71,8 @@ flowchart LR
 | 路徑 | 內容 |
 |---|---|
 | `rime/` | 島輝的使用者目錄（這台電腦上正在使用）：方案、Lua、外觀設定 |
-| `rime/lua/asus_shift.lua` | 連按兩下 Shift 切換中英（排在所有處理器最前面，才看得到每一個按鍵） |
+| `rime/lua/asus_caps.lua` | Windows：中文模式下 Caps Lock 燈亮著也照樣打中文（和華碩一樣） |
+| `rime/lua/asus_shift.lua` | 連按兩下 Shift 切換中英（排在 `asus_caps` 之後的第一個，才看得到每一個按鍵） |
 | `rime/lua/asus_keys.lua` | Ctrl+Space 切換中英、空白／Backspace、展開選單後的按鍵 |
 | `rime/lua/asus_compact.lua` | 精簡候選泡泡（只顯示首選，以及尚未打聲調的注音） |
 | `rime/lua/asus_learn.lua` | 自我學習：改過的字詞、英文詞、常接的下一個詞；Shift+Del 忘記 |

@@ -9,9 +9,14 @@ patch:
 
   # Accidental-modifier protection:
   #   * Single Shift / Ctrl taps do nothing ("noop" drops the binding).
-  #     Mode switching is done by lua/asus_keys.lua: double-tap Shift or Ctrl+Space.
-  #   * Caps Lock commits the converted text before switching instead of the
-  #     stock "clear", which silently discarded the composition.
+  #     Mode switching: double-tap Shift (lua/asus_shift.lua) or Ctrl+Space
+  #     (lua/asus_keys.lua).
+  #   * Caps Lock (macOS) confirms the converted text before switching instead
+  #     of the stock "clear", which silently discarded the composition.
+  #     On Windows this binding is never used: in Chinese mode lua/asus_caps.lua
+  #     types Chinese as if the light were off and lua/asus_shift.lua sends
+  #     Caps Lock to the program, as ASUS Smart Input does; in English mode
+  #     good_old_caps_lock passes Caps Lock on.
   ascii_composer/switch_key:
     Shift_L: noop
     Shift_R: noop
