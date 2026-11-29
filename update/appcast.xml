@@ -15,6 +15,29 @@
     <description>島輝輸入法 Windows 版更新</description>
     <language>zh-TW</language>
     <item>
+      <title>島輝 0.17.4.22</title>
+      <pubDate>Sun, 29 Nov 2026 12:57:00 +0000</pubDate>
+      <sparkle:version>0.17.4.22</sparkle:version>
+      <sparkle:shortVersionString>0.17.4.22</sparkle:shortVersionString>
+      <sparkle:releaseNotesLink xml:lang="zh-TW">https://github.com/TimLin-1231/daohui-weasel/releases/tag/v0.17.4.22</sparkle:releaseNotesLink>
+      <description><![CDATA[
+        <ul>
+          <li>中文模式按 Caps Lock 只切燈，不再切英文；燈亮著照樣打中文。要打大寫英文：連按兩下 Shift 切到英文</li>
+          <li>送出一個詞之後提示的下一個詞更準了（改用語言模型的詞語搭配）</li>
+          <li>修正：幾個程式同時在用輸入法時，偶爾有一個鍵被吃掉</li>
+          <li>修正：輸入法回應太慢之後，下一個鍵偶爾出現前一個程式的字</li>
+          <li>修正：在 Word 等程式裡打字很快時，可能少掉剛送出的字詞（已經開著的程式要重新開啟）</li>
+        </ul>
+      ]]></description>
+      <enclosure url="https://github.com/TimLin-1231/daohui-weasel/releases/download/v0.17.4.22/daohui-0.17.4.22-installer.exe"
+                 sparkle:version="0.17.4.22"
+                 sparkle:os="windows"
+                 sparkle:installerArguments="/S"
+                 length="18499614"
+                 type="application/octet-stream"
+                 daohui:sha256="a087fb0250fda00c5d886fe4bd2cd0cb74ab507c755d710270b6f3f54a69dcfa" />
+    </item>
+    <item>
       <title>島輝 0.17.4.21</title>
       <pubDate>Fri, 27 Nov 2026 15:11:00 +0000</pubDate>
       <sparkle:version>0.17.4.21</sparkle:version>
