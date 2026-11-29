@@ -32,7 +32,8 @@ What is built (all paths relative to --out):
                                  custom file still applies (and cannot drop these)
   shortcuts.example.txt          template only: lua reads shortcuts.txt from the user dir
   lua/*.lua                      rime/lua (git-tracked files) + public asus_zhuyin_data.lua
-  opencc/asus_*.json, *.ocd2     build_lang_data.py --public (easy_en, SymSpell, McBopomofo)
+  opencc/asus_*.json, *.ocd2     build_lang_data.py --public (easy_en, SymSpell, McBopomofo;
+                                 asus_next_word from zh-hant-t-essay-bgw.gram, which must be in rime/)
   DAOHUI_DATA_LICENSES.txt       attribution / licence texts for the data
   FILES.txt                      every file above, one relative path per line (for NSIS)
 
@@ -73,7 +74,8 @@ DEFAULT_FORK_DATA = Path(r"D:\src\daohui\output\data")
 DEFAULT_RIME_DLL = Path(r"D:\src\daohui\output\rime.dll")
 GRAM = "wanxiang-lts-zh-hant.gram"
 
-CC_NAMES = ["asus_en", "asus_en_prefix", "asus_en_fix", "asus_en_follow", "asus_next", "asus_seg", "asus_tw"]
+CC_NAMES = ["asus_en", "asus_en_prefix", "asus_en_fix", "asus_en_follow", "asus_next", "asus_next_word",
+            "asus_seg", "asus_tw"]
 COPY_AS_IS = ["terra_pinyin.asus.dict.yaml", "grammar.yaml", "shortcuts.example.txt"]
 FROM_BUILD = ["terra_pinyin.mcb.dict.yaml", "terra_pinyin.tw.dict.yaml", "terra_pinyin.personal.dict.yaml",
               "terra_pinyin.synced.dict.yaml"]
@@ -283,6 +285,12 @@ Generated data and where it comes from:
   ECDICT), combined with SymSpell's English word and word-pair frequencies
   (https://github.com/wolfgarbe/SymSpell, MIT licence, text below; the word
   frequencies were made from Google Books Ngram data, CC BY 3.0, and SCOWL).
+
+* opencc/asus_next_word.*
+  The words that most likely follow a word, from the collocations of the
+  language model zh-hant-t-essay-bgw.gram (rime-octagram-data by lotem,
+  https://github.com/lotem/rime-octagram-data, LGPL-3.0; the model itself is
+  not included), with McBopomofo's words and frequencies (above).
 
 * lua/asus_zhuyin_data.lua
   Zhuyin syllables of terra_pinyin.dict.yaml (Rime, LGPL-3.0).
