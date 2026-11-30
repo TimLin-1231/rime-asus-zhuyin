@@ -12,6 +12,7 @@ import contextlib
 import datetime as dt
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -126,6 +127,61 @@ def readonly_tests(base: Path) -> None:
     finally:
         held.release()
     read_only(root, False)
+
+
+def is_link(p: Path) -> bool:
+    """A symlink or a junction (Python 3.11's is_symlink() misses junctions)."""
+    try:
+        st = os.lstat(p)
+    except OSError:
+        return False
+    return p.is_symlink() or getattr(st, "st_reparse_tag", 0) == 0xA0000003  # IO_REPARSE_TAG_MOUNT_POINT
+
+
+def linked_tests(base: Path) -> None:
+    """A userdb linked out of rime/ (on this PC D:\\Document is backed up by
+    Google Drive, which cannot read the files librime keeps open, so the live
+    userdbs are junctions to a folder outside it): backed up through the link,
+    and restored into the folder the link points at, keeping the link."""
+    root = base / "link"
+    make_live(root)
+    ext = base / "outside"
+    ext.mkdir()
+    real = ext / "asus_learn.userdb"
+    link = root / "rime" / "asus_learn.userdb"
+    link.rename(real)
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(real)], check=True, capture_output=True)
+    dest = root / "backups" / "learn"
+
+    p = run(root, "--no-verify")
+    items = bl.backups(dest)
+    b = dest / (items[-1][0] if items else "-")
+    check("a linked userdb is backed up through the link, as a real copy",
+          p.returncode == 0 and not is_link(b / "rime/asus_learn.userdb")
+          and (b / "rime/asus_learn.userdb/000005.ldb").read_bytes() == b"asus_learn" * 50, p.stdout + p.stderr)
+
+    (real / "000003.log").write_bytes(b"damaged")
+    (real / "000099.log").write_bytes(b"new")
+    before = {f.name: f.read_bytes() for f in real.iterdir()}
+    p = run(root, "--restore", "latest", "--yes", "--no-verify", "--fail-after", "1")
+    check("a failed restore of a linked userdb puts everything back, the link included",
+          p.returncode == 1 and is_link(link) and {f.name: f.read_bytes() for f in real.iterdir()} == before,
+          p.stdout + p.stderr)
+
+    p = run(root, "--restore", "latest", "--yes", "--no-verify")
+    check("restoring a linked userdb keeps the link and writes into the folder it points at",
+          p.returncode == 0 and is_link(link) and (real / "000003.log").read_bytes() == b"log asus_learn"
+          and not (real / "000099.log").exists(), p.stdout + p.stderr)
+    aside = [d for d in dest.iterdir() if d.name.startswith("_before-restore-")]
+    old = aside[0] / "rime" / "asus_learn.userdb" if aside else Path("-")
+    check("...what was there is kept aside as a real folder, not as a link",
+          len(aside) == 1 and not is_link(old) and (old / "000003.log").read_bytes() == b"damaged", f"{aside}")
+    check("...and no staged copy is left, beside the link or beside the data",
+          not [x for x in ext.iterdir() if ".restore-" in x.name]
+          and not [x for x in (root / "rime").iterdir() if ".restore-" in x.name],
+          f"{list(ext.iterdir())} {list((root / 'rime').iterdir())}")
+    if is_link(link):  # rmdir without /s removes the link only, never what it points at
+        subprocess.run(["cmd", "/c", "rmdir", str(link)], check=True, capture_output=True)
 
 
 def server_tests(base: Path) -> None:
@@ -315,6 +371,7 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory() as tmp:
         readonly_tests(Path(tmp))
+        linked_tests(Path(tmp))
         with contextlib.redirect_stdout(io.StringIO()):  # restore() and log() print
             server_tests(Path(tmp))
 

@@ -46,6 +46,7 @@
 | 2026-11-16 | B5 剩下的：使用者出一組新的保留集（不進 repo），現有保留集降為第二組開發集；`eval_flicker`、`eval_edit`、`eval_learn` 也要登記保留組 | Claude＋使用者 | 新保留集存在 repo 外；三個工具跑保留組時要求 `--heldout` |
 | 2026-11-16 | daohui-weasel 的 CI 每次都是「已取消」：要嘛真的跑、要嘛刪掉（B9 後半） | Claude＋使用者 | CI 最近一次不是「已取消」，或工作流程已刪除 |
 | 2026-11-16 | 島輝設定程式還不會顯示 `LAST_BACKUP_FAILED.txt`（`tools/doctor.py` 已經會報 FAIL） | Claude | 有失敗標記時，設定程式顯示提示 |
+| 2026-11-30 | 設定程式的學習資料頁、備份、還原認得連到別處的 userdb（分支 `fix/userdb-junction`，`cargo test` 66 過、2 略過，`test_backup.py` 44/44（`20261130T170607Z-799aefc-dirty.json`）［替身］；新程式讀這台電腦的 `rime/`（`userdata_on_this_computer`，唯讀）列出連到 `D:\RimeUserData` 的 asus_learn、terra_pinyin）；這台電腦裝的 0.17.4.21 還看不到這兩個詞庫，它的還原會把連結換成真的資料夾 | Claude＋使用者 | 隨下一版發佈；裝上後學習資料頁列出 asus_learn 和 terra_pinyin［真實程式］ |
 | 2026-11-16 | B2 的其餘部分：舊日記搬到 `docs/dev/history-2026-10.md`，記憶資料夾只留索引 | Claude | 記憶資料夾只剩索引和偏好檔 |
 | 2026-11-16 | 還有錯的文件：`D:\src\daohui-mac\DAOHUI.md` 的「nothing was built here」 | Claude | 那一處改過並提交到 daohui-squirrel |
 | 2026-11-15 | 伺服器每次啟動都刪掉舊紀錄，幾天前的 Lua 錯誤查不到。0.17.4.20（2026-11-26 發佈）改成保留 7 天（`CleanOldLogs` 看最後修改時間）。這台電腦 11-27 16:48 裝上 0.17.4.21；11-28 00:30 備份重啟後，11-27 的紀錄都還在 | Claude | 裝上兩天後（11-29 之後），`%TEMP%\rime.daohui` 裡還有前一天的 `rime.daohui.*.log` |
