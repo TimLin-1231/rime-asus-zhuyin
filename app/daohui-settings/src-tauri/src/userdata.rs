@@ -6,6 +6,11 @@
 //! records what it skipped in `daohui-backup.json`; an incomplete userdb is
 //! never restored. Restoring refuses while a userdb is in use (its LevelDB
 //! LOCK is held). No process is stopped by this app.
+//!
+//! A userdb may be a junction or symlink to a folder elsewhere (a cloud
+//! backup of the user dir cannot read the files librime keeps open, so they
+//! can be linked out of it). Such a userdb is listed and backed up through
+//! the link, and restored into the folder the link points at; the link stays.
 
 use std::fs::{self, File};
 use std::io;
@@ -92,12 +97,14 @@ fn count_files(path: &Path) -> usize {
         .sum()
 }
 
-/// `(name, path)` of the `*.userdb` folders in `dir`, sorted by name.
+/// `(name, path)` of the `*.userdb` folders in `dir`, sorted by name; a
+/// junction or symlink to a folder counts (`DirEntry::file_type` does not
+/// follow links, `Path::is_dir` does).
 fn userdbs_in(dir: &Path) -> Vec<(String, PathBuf)> {
     let Ok(rd) = fs::read_dir(dir) else { return Vec::new() };
     let mut v: Vec<(String, PathBuf)> = rd
         .flatten()
-        .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+        .filter(|e| e.path().is_dir())
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().to_string();
             name.ends_with(USERDB_SUFFIX).then(|| (name, e.path()))
@@ -145,6 +152,19 @@ fn copy_dir(src: &Path, dst: &Path, rel: &str, skipped: &mut Vec<String>) -> io:
         }
     }
     Ok(())
+}
+
+/// The folder that holds `p`'s files: the target when `p` is a junction or
+/// symlink (removing `p` itself would remove only the link, and a copy made
+/// at `p` would replace the link with a real folder), else `p`.
+fn real_dir(p: &Path) -> io::Result<PathBuf> {
+    match fs::symlink_metadata(p) {
+        Ok(m) if m.file_type().is_symlink() => {
+            let t = fs::read_link(p)?;
+            Ok(if t.is_relative() { p.parent().unwrap_or(Path::new("")).join(t) } else { t })
+        }
+        _ => Ok(p.to_path_buf()),
+    }
 }
 
 /// Whether a running program holds the userdb's LevelDB lock.
@@ -323,7 +343,7 @@ pub fn restore(user_dir: &Path, name: &str, app_version: &str) -> Result<Restore
     let err = |e: io::Error| format!("還原失敗：{e}（還原前的資料在 {}）", safety.path);
     let mut restored = Vec::new();
     for (db, path) in &complete {
-        let target = user_dir.join(db);
+        let target = real_dir(&user_dir.join(db)).map_err(err)?;
         if target.exists() {
             fs::remove_dir_all(&target).map_err(err)?;
         }
@@ -478,6 +498,96 @@ mod tests {
         assert_eq!(r.not_restored, vec!["asus_learn.userdb"]);
         assert_eq!(fs::read(d.join("asus_learn.userdb/000003.log")).unwrap(), b"live");
         let _ = fs::remove_dir_all(&d);
+    }
+
+    /// Makes `link` a junction (Windows) or symlink (unix) to the folder `target`.
+    #[cfg(target_os = "windows")]
+    fn link_dir(link: &Path, target: &Path) {
+        let out = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "mklink failed: {out:?}");
+    }
+
+    #[cfg(unix)]
+    fn link_dir(link: &Path, target: &Path) {
+        std::os::unix::fs::symlink(target, link).unwrap();
+    }
+
+    /// Removes the link made by `link_dir`, not what it points at.
+    #[cfg(target_os = "windows")]
+    fn unlink_dir(link: &Path) {
+        fs::remove_dir(link).unwrap(); // RemoveDirectoryW deletes a junction
+    }
+
+    #[cfg(unix)]
+    fn unlink_dir(link: &Path) {
+        fs::remove_file(link).unwrap(); // rmdir(2) on a symlink is ENOTDIR
+    }
+
+    fn is_link(p: &Path) -> bool {
+        fs::symlink_metadata(p).map(|m| m.file_type().is_symlink()).unwrap_or(false)
+    }
+
+    /// A userdb linked out of the user dir (e.g. so that a cloud backup of
+    /// the user dir does not keep failing on files librime holds open) is
+    /// listed, backed up, and restored into the folder the link points at,
+    /// keeping the link.
+    #[cfg(any(target_os = "windows", unix))]
+    #[test]
+    fn linked_userdb_is_used_through_the_link() {
+        let d = fixture("link");
+        let ext = d.with_file_name(format!("{}-ext", d.file_name().unwrap().to_string_lossy()));
+        let _ = fs::remove_dir_all(&ext);
+        fs::create_dir_all(&ext).unwrap();
+        let real = ext.join("asus_learn.userdb");
+        fs::rename(d.join("asus_learn.userdb"), &real).unwrap();
+        let link = d.join("asus_learn.userdb");
+        link_dir(&link, &real);
+        assert!(is_link(&link));
+
+        let i = info(&d);
+        let names: Vec<&str> = i.userdbs.iter().map(|u| u.name.as_str()).collect();
+        assert_eq!(names, vec!["asus_learn.userdb", "terra_pinyin.userdb"]);
+        assert_eq!(i.total_bytes, 1000 + 16 + 500);
+
+        let b = create_backup(&d, "20200101-140000", "0.1.0").unwrap();
+        assert_eq!(b.userdbs, vec!["asus_learn.userdb", "terra_pinyin.userdb"]);
+        let copied = Path::new(&b.path).join("asus_learn.userdb");
+        assert!(!is_link(&copied), "the backup holds a real copy, not a link");
+        assert_eq!(fs::read(copied.join("000003.log")).unwrap(), vec![2u8; 500]);
+
+        fs::write(real.join("000003.log"), b"changed").unwrap();
+        fs::write(real.join("000099.log"), b"new").unwrap();
+        let r = restore(&d, &b.name, "0.1.0").unwrap();
+        assert!(r.restored.contains(&"asus_learn.userdb".to_string()));
+        assert!(is_link(&link), "restore keeps the link");
+        assert_eq!(fs::read(real.join("000003.log")).unwrap(), vec![2u8; 500]);
+        assert!(!real.join("000099.log").exists());
+        // The safety backup made before restoring holds the linked data too.
+        let safety = backup_root(&d).join(&r.safety_backup);
+        assert_eq!(fs::read(safety.join("asus_learn.userdb/000003.log")).unwrap(), b"changed");
+
+        unlink_dir(&link);
+        assert!(real.join("000003.log").is_file());
+        let _ = fs::remove_dir_all(&d);
+        let _ = fs::remove_dir_all(&ext);
+    }
+
+    /// `cargo test userdata_on_this_computer -- --ignored --nocapture`: what
+    /// the 學習資料 page would list for this computer's user dir (read-only).
+    #[test]
+    #[ignore]
+    fn userdata_on_this_computer() {
+        let i = info(&config::user_dir());
+        println!("user dir: {} (exists: {})", i.user_dir, i.user_dir_exists);
+        for u in &i.userdbs {
+            let p = Path::new(&i.user_dir).join(&u.name);
+            println!("  {} {} bytes, in use: {}, link -> {:?}", u.name, u.bytes, u.in_use, real_dir(&p).ok());
+        }
     }
 
     #[test]

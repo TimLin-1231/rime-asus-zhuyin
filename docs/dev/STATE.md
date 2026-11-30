@@ -20,9 +20,9 @@
 ## 這台電腦上正在使用的
 
 - 島輝 Windows 0.17.4.21，裝在 `C:\Program Files\DaoHui\daohui-0.17.4`；伺服器 `DaoHuiServer.exe` 開機自動啟動，一般使用者權限、正常優先權。doctor 0 FAIL（11-29 06:54 使用者重新部署之後；1 項提醒 `WEASEL_TSF_LOG`）。
-- 使用者目錄＝這個 repo 的 `rime/`（`HKCU\Software\DaoHui` 的 `RimeUserDir`）。改 `rime/` 等於改正在用的輸入法，下次重新部署就上線。
+- 使用者目錄＝這個 repo 的 `rime/`（`HKCU\Software\DaoHui` 的 `RimeUserDir`）。改 `rime/` 等於改正在用的輸入法，下次重新部署就上線。其中 `rime/asus_learn.userdb`、`rime/terra_pinyin.userdb` 是目錄連結，指到 `D:\RimeUserData\`（2026-11-30 搬出：Google Drive 備份 `D:\Document`，讀不到伺服器開著的 LevelDB 檔案，一直重試報錯；搬後 Drive 只剩兩個連結各重試 20 次，和 `.harness` 一樣）。搬移前的複本在 `D:\RimeUserData\_premove-20261130`。拆連結只用 `cmd /c rmdir`。
 - 舊小狼毫 0.17.4.0 還裝著、還在輸入法清單裡，`RimeUserDir` 也指向 `rime/`（自動啟動已拿掉）。它的伺服器一啟動就會鎖住詞庫。使用者 11-18 同意移除，等使用者解除安裝。
-- 排程：`RimeLearnBackup`（00:30 起每 2 小時，閒置時備份，會停伺服器 1–3 秒；優先權 4）、`DaoHuiSync`（登入後與每天 12:30；優先權 4，11-18 重新登記）。最近一次備份成功：11-28 00:30。
+- 排程：`RimeLearnBackup`（00:30 起每 2 小時，閒置時備份，會停伺服器 1–3 秒；優先權 4）、`DaoHuiSync`（登入後與每天 12:30；優先權 4，11-18 重新登記）。最近一次備份成功：11-30 00:30。
 - 同步：`installation.yaml` 的 `sync_dir` 指向 Google Drive 的鏡像資料夾；只有這一台裝置。
 - AI 修正（Ctrl+R）的模型在 `%USERPROFILE%\.daohui\ai`。
 - 這台電腦的時區是 UTC−6：`.harness/test_runs/` 的檔名是 UTC，`frontend.log`、doctor、檔案時間是當地時間。

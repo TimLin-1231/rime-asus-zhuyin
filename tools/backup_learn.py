@@ -154,6 +154,23 @@ def remove_tree(path: Path) -> bool:
     return not path.exists()
 
 
+def live_path(path: Path) -> Path:
+    """Where path's data really is: the folder it points at when path is a
+    junction or symlink, else path. A userdb may be linked out of rime/ (on
+    this PC D:\\Document is backed up by Google Drive, which cannot read the
+    files librime keeps open). Restoring there keeps the link: moving the link
+    itself would put a real folder back into rime/ and the link into the
+    _before-restore folder. (Python 3.11's is_symlink() misses junctions.)"""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return path
+    mount_point = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
+    if path.is_symlink() or getattr(st, "st_reparse_tag", 0) == mount_point:
+        return Path(os.path.realpath(path))
+    return path
+
+
 class _RmUniqueProcess(ctypes.Structure):
     # FILETIME is two DWORDs (4-byte aligned), not one 8-byte integer.
     _fields_ = [("dwProcessId", ctypes.c_ulong), ("StartLow", ctypes.c_ulong), ("StartHigh", ctypes.c_ulong)]
@@ -574,9 +591,11 @@ def restore(root: Path, dest: Path, name: str, yes: bool, service: bool = True, 
             return 1
 
     # 2. Stage a complete copy beside the live files (same disk: moving it in
-    #    later is a rename) and compare it with the backup.
+    #    later is a rename) and compare it with the backup. A linked userdb is
+    #    swapped where its data is, behind the link (live_path).
     stamp = f"{dt.datetime.now():%Y%m%d-%H%M%S}"
-    staged = {rel: (root / rel).with_name((root / rel).name + f".restore-{stamp}") for rel in rels}
+    live = {rel: live_path(root / rel) for rel in rels}
+    staged = {rel: live[rel].with_name(live[rel].name + f".restore-{stamp}") for rel in rels}
     aside = dest / f"_before-restore-{stamp}"
     done: list[tuple[str, str]] = []  # ("aside" | "in", rel), in the order made
     stopped: list[Path] = []
@@ -608,7 +627,7 @@ def restore(root: Path, dest: Path, name: str, yes: bool, service: bool = True, 
             for n, rel in enumerate(rels):
                 if fail_after is not None and n >= fail_after:
                     raise OSError("failure requested by the test")
-                cur = root / rel
+                cur = live[rel]
                 if cur.exists():
                     (aside / rel).parent.mkdir(parents=True, exist_ok=True)
                     shutil.move(str(cur), str(aside / rel))
@@ -617,7 +636,7 @@ def restore(root: Path, dest: Path, name: str, yes: bool, service: bool = True, 
                 done.append(("in", rel))
         except OSError as e:
             for step, rel in reversed(done):
-                cur = root / rel
+                cur = live[rel]
                 if step == "in":
                     shutil.move(str(cur), str(staged[rel]))
                 else:
