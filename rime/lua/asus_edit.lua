@@ -37,13 +37,15 @@
 local kAccepted, kNoop = 1, 2
 local XK_Left, XK_Right, XK_Down = 0xff51, 0xff53, 0xff54
 local XK_Home, XK_End = 0xff50, 0xff57
-local XK_BackSpace, XK_Escape, XK_space = 0xff08, 0xff1b, 0x20
+local XK_BackSpace, XK_Delete, XK_Escape, XK_space = 0xff08, 0xffff, 0xff1b, 0x20
+local XK_Return, XK_KP_Enter = 0xff0d, 0xff8d
 
 local EXPANDED = "_asus_expanded"
 local STATE, FIX, SPAN, OPEN_END = "asus_edit", "asus_edit_fix", "asus_edit_span", "asus_edit_unit_end"
 local US, FS = "\30", "\31"  -- separators in the serialised state
 
 local zy = require("asus_zhuyin_data")
+local shared = require("asus_shared")
 
 local KEYS = "1qaz2wsxedcrfv5tgbyhnujm8ik,9ol.0p;/-"
 local SYMBOLS = {
@@ -168,52 +170,86 @@ local function locked_end(ctx, limit)
   return e, false
 end
 
+-- Run fn while temporarily mutating ctx.input / selections: keeps asus_edit
+-- state and asus_learn picks intact, and tags intermediate segments with
+-- asus_edit_fix (dummy sentinel when no fixed candidate is needed) so
+-- script_translator does not re-decode the whole sentence on intermediate steps.
+local function with_busy(ctx, fn)
+  local st = shared.session(ctx)
+  local learn = require("asus_learn")
+  local prev = st and st.edit_busy or false
+  if st then st.edit_busy = true end
+  learn.hold(true, ctx)
+  local ok, res = pcall(fn)
+  learn.hold(false, ctx)
+  if st then st.edit_busy = prev end
+  if not ok and log then log.error("asus_edit.lua: " .. tostring(res)) end
+  return ok, res
+end
+
 -- Select one "fixed" candidate with `text` for keys [s, e).
+-- While FIX is set, asus_lang*segmentor emits an asus_edit_fix segment (no
+-- "abc" tag), so script_translator does not run and Candidate("fixed") is
+-- immediately at index 0.
 local function select_fixed(ctx, s, e, text)
-  ctx:set_property(SPAN, tostring(s))
-  ctx:set_property(FIX, s .. FS .. e .. FS .. text)
-  local was = ctx:get_option(EXPANDED)
-  ctx:set_option(EXPANDED, true)  -- asus_compact would trim the menu to one
-  ctx:set_option("_auto_commit", false)
-  ctx:refresh_non_confirmed_composition()
-  local seg = ctx.composition:back()
   local done = false
-  if seg and seg.start == s then
-    for i = 0, 300 do
-      local c = seg:get_candidate_at(i)
-      if not c then break end
-      -- (Matched by span and text: a later uniquifier may re-wrap it.)
-      if c.start == s and c._end == e and c.text == text then ctx:select(i); done = true; break end
+  with_busy(ctx, function()
+    ctx:set_property(SPAN, tostring(s))
+    ctx:set_property(FIX, s .. FS .. e .. FS .. text)
+    local was = ctx:get_option(EXPANDED)
+    ctx:set_option("_auto_commit", false)
+    ctx:refresh_non_confirmed_composition()
+    local seg = ctx.composition:back()
+    if seg and seg.start == s then
+      for i = 0, 16 do
+        local c = seg:get_candidate_at(i)
+        if not c then break end
+        -- (Matched by span and text: a later uniquifier may re-wrap it.)
+        if c.start == s and c._end == e and c.text == text then ctx:select(i); done = true; break end
+      end
     end
-  end
-  ctx:set_property(FIX, "")
-  ctx:set_property(SPAN, "")
-  ctx:set_option(EXPANDED, was)
+    ctx:set_property(FIX, "")
+    ctx:set_property(SPAN, "")
+    ctx:set_option(EXPANDED, was)
+  end)
   return done
 end
 
 -- Lock the text before `p` (selected), nothing after it.
-local busy = false  -- the input is being shortened and put back (lock_to)
-local function lock_to(ctx, st, p)
+local function lock_to(ctx, st, p, skip_refresh)
   local e, past = locked_end(ctx, p)
   if past then
-    -- Shortening the input drops the selections that reach past p. (For
-    -- p = 0 it is empty for a moment: with the cursor back at the very
-    -- start that looked like the end of the composition and the state was
-    -- dropped, so what was typed next went to the end of the text.)
+    -- Shortening the input drops the selections that reach past p.
+    -- Use the FIX sentinel so intermediate input changes do not invoke
+    -- script_translator on the whole sentence.
     local input = ctx.input
-    busy = true
-    ctx.input = input:sub(1, p)
-    ctx.input = input
-    busy = false
+    with_busy(ctx, function()
+      ctx:set_property(FIX, "0" .. FS .. "0" .. FS)
+      ctx.input = input:sub(1, p)
+      ctx.input = input
+      ctx:set_property(FIX, "")
+    end)
     e = locked_end(ctx, p)
   end
   if e < p then select_fixed(ctx, e, p, text_between(st, e, p)) end
-  ctx:refresh_non_confirmed_composition()
+  if not skip_refresh then ctx:refresh_non_confirmed_composition() end
 end
 
 local function apply(ctx, st)
   save(ctx, st)
+  lock_to(ctx, st, st.ins and st.ins.s or caret_offset(st))
+end
+
+-- Drop all selections and replace ctx.input with st.input in one step (avoids
+-- running 3 wasted conversions on the old input before changing it).
+local function replace_input_and_apply(ctx, st)
+  save(ctx, st)
+  with_busy(ctx, function()
+    ctx:set_property(FIX, "0" .. FS .. "0" .. FS)
+    ctx.input = ""
+    ctx.input = st.input
+    ctx:set_property(FIX, "")
+  end)
   lock_to(ctx, st, st.ins and st.ins.s or caret_offset(st))
 end
 
@@ -254,18 +290,21 @@ end
 local processor = {}
 
 function processor.init(env)
+  shared.retain(env)
   local ctx = env.engine.context
   env.conn = ctx.commit_notifier:connect(function(c) leave(c) end)
   -- A composition can also end without a commit (Esc, cleared when the
   -- focus moves); a stale state would keep the other filters waiting.
   env.update_conn = ctx.update_notifier:connect(function(c)
-    if not busy and c.input == "" and (c:get_property(STATE) or "") ~= "" then leave(c) end
+    local ss = shared.session(c)
+    if (not ss or not ss.edit_busy) and c.input == "" and (c:get_property(STATE) or "") ~= "" then leave(c) end
   end)
 end
 
 function processor.fini(env)
   if env.conn then env.conn:disconnect() end
   if env.update_conn then env.update_conn:disconnect() end
+  shared.release(env)
 end
 
 local function is_key_char(code, st)
@@ -450,7 +489,7 @@ local function forget_left(ctx, env, st)
     end
   end
   local input = ctx.input
-  local found = learn.forget_spans(input, spans)
+  local found = learn.forget_spans(input, spans, ctx)
   if #found == 0 then return kAccepted end  -- nothing learned there
   local lo, hi
   for _, sp in ipairs(found) do
@@ -463,10 +502,12 @@ local function forget_left(ctx, env, st)
     local p = units[lo].s
     local _, past = locked_end(ctx, p)
     if past then
-      busy = true
-      ctx.input = input:sub(1, math.max(p, 1))
-      ctx.input = input
-      busy = false
+      with_busy(ctx, function()
+        ctx:set_property(FIX, "0" .. FS .. "0" .. FS)
+        ctx.input = input:sub(1, p)
+        ctx.input = input
+        ctx:set_property(FIX, "")
+      end)
     end
     ctx:refresh_non_confirmed_composition()
     return kAccepted
@@ -480,9 +521,9 @@ local function forget_left(ctx, env, st)
     set_list(ctx, false)
   end
   ctx:set_property("asus_edit_auto", "")
-  lock_to(ctx, st, 0)
+  lock_to(ctx, st, 0, true)
   save(ctx, nil)
-  learn.hold(true)
+  learn.hold(true, ctx)
   local ok = pcall(function()
     ctx:refresh_non_confirmed_composition()
     local fresh = {}
@@ -492,7 +533,7 @@ local function forget_left(ctx, env, st)
       if t and t ~= "" then units[k].text = t end
     end
   end)
-  learn.hold(false)
+  learn.hold(false, ctx)
   if not ok then log.error("asus_edit: converting again after a forget failed") end
   apply(ctx, st)
   return kAccepted
@@ -515,24 +556,36 @@ function processor.func(key, env)
 
   -- The list opened at the cursor.
   if st and expanded then
+    local digit_pick = nil
     if mods == 0 and code >= 0x31 and code <= 0x39 then
+      digit_pick = code - 0x31
+    elseif mods == 0 and code >= 0xffb1 and code <= 0xffb9 then
+      digit_pick = code - 0xffb1  -- numpad 1-9
+    end
+    if digit_pick ~= nil then
       local seg = ctx.composition:back()
-      local page = env.engine.schema.page_size
-      local index = seg.selected_index - seg.selected_index % page + (code - 0x31)
-      if seg.menu:prepare(index + 1) > index then picked(ctx, st, index) end
+      if seg and seg.menu then
+        local page = env.engine.schema.page_size
+        local index = seg.selected_index - seg.selected_index % page + digit_pick
+        if seg.menu:prepare(index + 1) > index then picked(ctx, st, index) end
+      end
       return kAccepted
     end
-    if mods == 0 and (code == XK_space or code == 0xff0d) then
+    if mods == 0 and (code == XK_space or code == XK_Return or code == XK_KP_Enter) then
       -- (Enter only picks: committing here left no way to change the next
       -- character. With the list closed it commits as always.)
       local seg = ctx.composition:back()
-      local cand = seg:get_candidate_at(seg.selected_index)
-      local as_it_is = cand ~= nil and cand.type == "edit"
-      picked(ctx, st, seg.selected_index)
-      -- ...but on the first row, the text as it is, there is nothing left
-      -- to change: Enter commits the sentence (it took an Esc and another
-      -- Enter, a key more for every sentence with one wrong character).
-      if as_it_is and code == 0xff0d and ctx:is_composing() then ctx:commit() end
+      if seg and seg.menu then
+        local cand = seg:get_candidate_at(seg.selected_index)
+        local as_it_is = cand ~= nil and cand.type == "edit"
+        picked(ctx, st, seg.selected_index)
+        -- ...but on the first row, the text as it is, there is nothing left
+        -- to change: Enter commits the sentence (it took an Esc and another
+        -- Enter, a key more for every sentence with one wrong character).
+        if as_it_is and (code == XK_Return or code == XK_KP_Enter) and ctx:is_composing() then
+          ctx:commit()
+        end
+      end
       return kAccepted
     end
     if mods == 0 and (code == XK_Left or code == XK_Right) then
@@ -641,9 +694,22 @@ function processor.func(key, env)
       ctx:clear()
       return kAccepted
     end
-    lock_to(ctx, st, 0)  -- drop all selections: the input changes below
-    ctx.input = st.input
-    apply(ctx, st)
+    replace_input_and_apply(ctx, st)
+    return kAccepted
+  end
+  if code == XK_Delete then
+    finish_insert(ctx, st)
+    if st.caret <= #st.units then
+      local u = table.remove(st.units, st.caret)
+      st.input = st.input:sub(1, u.s) .. st.input:sub(u.e + 1)
+      shift_units(st, u.e, u.s - u.e)
+      if st.input == "" then
+        leave(ctx)
+        ctx:clear()
+        return kAccepted
+      end
+      replace_input_and_apply(ctx, st)
+    end
     return kAccepted
   end
   if is_key_char(code, st) then
@@ -658,9 +724,7 @@ function processor.func(key, env)
     shift_units(st, at, 1)
     st.input = st.input:sub(1, at) .. ch .. st.input:sub(at + 1)
     st.ins = st.ins and { s = st.ins.s, e = st.ins.e + 1 } or { s = at, e = at + 1 }
-    lock_to(ctx, st, 0)
-    ctx.input = st.input
-    apply(ctx, st)
+    replace_input_and_apply(ctx, st)
     return kAccepted
   end
   return kNoop  -- Enter commits, punctuation commits then types (librime)
@@ -699,30 +763,15 @@ local function head_syllables(keys)
 end
 
 local function filter_init(env)
-  -- A translator of its own: the keys typed at the cursor are converted by
-  -- themselves when the sentence around them does not say how they read.
-  local ok, tr = pcall(function()
-    return Component.Translator(env.engine, "", "script_translator@translator")
-  end)
-  env.tr = ok and tr or nil
-  local ok_tw, tw = pcall(Opencc, "t2tw.json")
-  env.tw = ok_tw and tw or nil
+  shared.retain(env)
+end
+
+local function filter_fini(env)
+  shared.release(env)
 end
 
 local function convert(env, keys)
-  if not env.tr or keys == "" then return nil end
-  local seg = Segment(0, #keys)
-  seg.tags = Set({ "abc" })
-  local t = env.tr:query(keys, seg)
-  local text
-  if t then
-    for c in t:iter() do
-      if c._end == #keys then text = c.text end
-      break
-    end
-  end
-  if text and env.tw then text = env.tw:convert(text) end  -- Taiwan forms, as the simplifier gives
-  return text
+  return shared.convert(env.engine, keys)
 end
 
 local function filter(input, env)
@@ -772,17 +821,20 @@ local function filter(input, env)
     if not u or u.kind ~= "zh" or u.s ~= a or tonumber(ctx:get_property(SPAN) or "") ~= a then return end
     local digit = u.text:match("^(%d)")
     local keys = st.input:sub(u.s + 1, u.e)
-    if not digit or keys:sub(1, 1) ~= digit or not zy.toned[keys:sub(2)] or not env.tr then return end
+    if not digit or keys:sub(1, 1) ~= digit or not zy.toned[keys:sub(2)] then return end
+    local tr = shared.translator(env.engine)
+    if not tr then return end
     local rest = keys:sub(2)
     local seg = Segment(0, #rest)
     seg.tags = Set({ "abc" })
-    local t = env.tr:query(rest, seg)
+    local t = tr:query(rest, seg)
     if not t then return end
+    local tw = ctx:get_option("zh_hant_tw") ~= false and not ctx:get_option("zh_hans") and shared.t2tw() or nil
     local n = 0
     for c in t:iter() do
       if c._end == #rest then
         local text = c.text
-        if env.tw then text = env.tw:convert(text) or text end
+        if tw then text = tw:convert(text) or text end
         out(Candidate("number_zh", u.s, u.e, digit .. text, ""))
         n = n + 1
       end
@@ -887,9 +939,12 @@ local function translator(input, seg, env)
   local fix = env.engine.context:get_property(FIX) or ""
   local fs, fe, ftext = fix:match("^(%d+)" .. FS .. "(%d+)" .. FS .. "(.*)$")
   if fs and tonumber(fs) == seg.start then
-    local c = Candidate("fixed", seg.start, tonumber(fe), ftext, "")
-    c.quality = 3000
-    yield(c)
+    local fe_n = tonumber(fe)
+    if fe_n and fe_n > seg.start then
+      local c = Candidate("fixed", seg.start, fe_n, ftext, "")
+      c.quality = 3000
+      yield(c)
+    end
   end
 end
 
@@ -917,5 +972,5 @@ local function list_keys(ctx)
   return (e == #ctx.input) and u.s or nil
 end
 
-return { processor = processor, filter = { init = filter_init, func = filter }, translator = translator,
+return { processor = processor, filter = { init = filter_init, func = filter, fini = filter_fini }, translator = translator,
          text_after = text_after, list_keys = list_keys }

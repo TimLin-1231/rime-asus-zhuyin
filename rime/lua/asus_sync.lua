@@ -71,7 +71,7 @@ local SNAPSHOT = "asus_learn.txt"
 local REQUEST = "daohui_sync_request"
 local TOMB_DAYS = 180
 local MARK = "\2sync\t"
-local MAPS = { c = true, x = true, e = true, w = true, n = true, m = true }
+local MAPS = { c = true, p = true, x = true, e = true, w = true, n = true, m = true }
 local ID = "^[%w][%w%-_.]*$"
 
 local learn         -- from asus_learn.lua: {db=, half_life=, prune=, keep=, reload=}
@@ -79,9 +79,11 @@ local cfg           -- {dir=, root=, id=, own=} while sync_dir is set
 local request_path
 local token         -- daohui_sync_request content handled last
 local check_every, export_every = 3, 30 * 60
-local last_check, last_export = 0, 0
+local last_check, last_export, last_key_at = 0, 0, 0
+local last_body = nil  -- cached body of our last written snapshot (avoids slow cloud read)
 local dirty = false
 local warned = false
+local IDLE_EXPORT_SEC = 2  -- wait for a typing pause before periodic cloud export
 
 local function warn(msg)
   if log and log.warning then log.warning("asus_sync.lua: " .. msg) end
@@ -389,8 +391,12 @@ local function export(now)
   for _, k in ipairs(expired) do db:erase(k) end
   last_export, dirty = now, false
   local body = table.concat(lines, "\n") .. (#lines > 0 and "\n" or "") .. "#end\t" .. #lines .. "\n"
+  if last_body ~= nil and last_body == body then return false end
   local old = read_file(cfg.own)
-  if old and old:match("^[^\n]*\n(.*)$") == body then return false end
+  if old and old:match("^[^\n]*\n(.*)$") == body then
+    last_body = body
+    return false
+  end
   local tmp = cfg.own .. ".tmp"
   local f = io.open(tmp, "wb")
   if not f and make_dir() then f = io.open(tmp, "wb") end
@@ -398,12 +404,18 @@ local function export(now)
   f:write(MAGIC, "\t", cfg.id, "\t", tostring(now), "\n", body)
   f:close()
   if not os.rename(tmp, cfg.own) then  -- (Windows: no rename over a file)
-    os.remove(cfg.own)
+    local bak = cfg.own .. ".bak"
+    os.remove(bak)
+    local moved_old = os.rename(cfg.own, bak)
+    if not moved_old then os.remove(cfg.own) end
     if not os.rename(tmp, cfg.own) then
+      if moved_old then os.rename(bak, cfg.own) end
       os.remove(tmp)
       return false
     end
+    if moved_old then os.remove(bak) end
   end
+  last_body = body
   return true
 end
 
@@ -457,18 +469,25 @@ function M.start(api, config)
   if cfg then run(now, token) end
 end
 
--- On every key press (cheap: a clock read; a small file read every few seconds).
-function M.tick()
+-- On every key press (cheap: a clock read; never runs cloud disk I/O while
+-- composing, and defers periodic exports until a brief pause between keys so
+-- Google Drive latency never freezes active typing or triggers IPC timeouts).
+function M.tick(composing)
   if not learn then return end
   local now = os.time()
+  local prev_key = last_key_at
+  last_key_at = now
+  if composing then return end
   if now - last_check < check_every then return end
   last_check = now
   local request = read_file(request_path)
   if request and request ~= token then
     token = request
+    last_body = nil
     configure()
     if cfg then run(now, request) end
-  elseif cfg and dirty and now - last_export >= export_every then
+  elseif cfg and dirty and now - last_export >= export_every
+      and (prev_key == 0 or now - prev_key >= IDLE_EXPORT_SEC) then
     local ok, err = pcall(export, now)
     if not ok then warn("export: " .. tostring(err)) end
   end

@@ -129,6 +129,19 @@ translator:
   # instead, only when the input is not valid Zhuyin (stage 3).
   enable_correction: false
 
+# Pure language-model translator (same dictionary and octagram, no userdb),
+# lazily created by lua/asus_shared.lua only when lua/asus_learn.lua needs to
+# compare userdb overrides against the base language model.
+clean_translator:
+  __include: bopomofo_tw.schema:/translator
+  dictionary: terra_pinyin.asus
+  prism: asus_zhuyin
+  enable_correction: false
+  enable_user_dict: false
+  contextual_suggestions: false
+  max_homophones: 7
+  max_homographs: 7
+
 # Symbol keyboard for ` (lua/asus_symbols.lua). Each item is "<key><symbol>",
 # items separated by spaces; uppercase / shifted keys are typed with Shift.
 # Item order is the display order. "一般" uses the ASUS Smart Input key

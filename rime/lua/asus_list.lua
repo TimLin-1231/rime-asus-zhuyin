@@ -25,8 +25,10 @@
 local M = {}
 
 local HL = "asus_list_hl"  -- "<row>\t<segment start>\t<input>", or ""
-local XK_Up, XK_Down, XK_Page_Up, XK_Page_Down = 0xff52, 0xff54, 0xff55, 0xff56
+local XK_Left, XK_Up, XK_Right, XK_Down = 0xff51, 0xff52, 0xff53, 0xff54
+local XK_Page_Up, XK_Page_Down = 0xff55, 0xff56
 local MOVES = { [XK_Up] = true, [XK_Down] = true, [XK_Page_Up] = true, [XK_Page_Down] = true }
+local PAGE_ARROWS = { [XK_Left] = true, [XK_Right] = true }
 local MODIFIERS = { [0xffe1] = true, [0xffe2] = true, [0xffe3] = true, [0xffe4] = true,
                     [0xffe9] = true, [0xffea] = true, [0xffe5] = true }
 
@@ -85,7 +87,10 @@ function M.before_key(key, ctx)
   if (ctx:get_property(HL) or "") == "" then return end
   local code = key.keycode
   if MODIFIERS[code] then return end
-  if MOVES[code] and key.modifier == 0 and current(ctx) then return end  -- highlight() follows
+  if (MOVES[code] or (PAGE_ARROWS[code] and (ctx:get_property("asus_edit") or "") == ""))
+      and key.modifier == 0 and current(ctx) then
+    return  -- highlight() follows
+  end
   M.restore(ctx)
 end
 

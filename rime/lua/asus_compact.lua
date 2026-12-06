@@ -106,13 +106,25 @@ local function is_rare(text)
 end
 
 local MAX_KEYS = 24
+local HINT_PROP = "asus_hint"
+
+local function set_hint(ctx, text)
+  if (ctx:get_property(HINT_PROP) or "") ~= text then
+    ctx:set_property(HINT_PROP, text)
+  end
+end
 
 local function init(env)
-  local v = env.engine.schema.config:get_bool("asus_compact/show_keys")
+  local cfg = env.engine.schema.config
+  local v = cfg:get_bool("asus_compact/show_keys")
   env.show_keys = (v == nil) or v
+  env.cfg_raw_keys = (cfg:get_bool("asus_lang/raw_keys") == true)
   local ctx = env.engine.context
   if ctx and ctx.update_notifier then
     env.update_conn = ctx.update_notifier:connect(function(ctx)
+      if not ctx:is_composing() then
+        set_hint(ctx, "")
+      end
       if ctx:get_option(EXPANDED) or (ctx:get_property("asus_edit") or "") ~= "" then
         env.raw_active = false
         return
@@ -150,12 +162,22 @@ local function func(input, env)
   if seg and seg:has_tag("asus_fix")
       and (ctx:get_property("asus_fix_shown") or ""):match("^([^\t]*)\t") == ctx.input then
     env.raw_active = false
+    set_hint(ctx, "Enter/1 套用修正 · 2/Esc 保留原句")
     for cand in input:iter() do yield(cand) end
     return
   end
   local keep_rare = ctx:get_option("extended_charset")
-  if ctx:get_option(EXPANDED) or (seg and seg:has_tag("asus_symbol")) then
+  -- Exempt punct segments too: paired punctuation (" -> “/”, ' -> ‘/’) needs
+  -- both candidates intact or librime logs punctuator.cc:223 missing candidate.
+  if ctx:get_option(EXPANDED) or (seg and (seg:has_tag("asus_symbol") or seg:has_tag("punct") or seg:has_tag("asus_edit_fix"))) then
     env.raw_active = false
+    -- Set the hint before yielding: librime pulls candidates lazily (only the
+    -- first page), so code after the loop may never execute.
+    if seg and seg:has_tag("asus_symbol") then
+      set_hint(ctx, "按對應鍵輸入 · ↑↓/Tab 切分類 · Esc 關")
+    elseif seg and (seg:has_tag("punct") or seg:has_tag("asus_edit_fix")) then
+      set_hint(ctx, "")
+    end
     -- (The highlighted row may stand in for a shorter candidate, with the
     -- text after it: asus_list.lua.)
     local zhuyin = ctx:get_option(EXPANDED) and seg and zhuyin_row(ctx, seg)
@@ -173,7 +195,19 @@ local function func(input, env)
           zhuyin = nil
         end
         row = row + 1
-        first = first or cand
+        if not first then
+          first = cand
+          if ctx:get_option(EXPANDED) and seg and first.start == seg.start
+              and not seg:has_tag("asus_symbol") then
+            if (ctx:get_property("asus_edit") or "") ~= "" then
+              set_hint(ctx, "1-9 選字 · ←→ 移字 · Shift+Del 忘詞 · Esc 收起")
+            elseif first.type == "quick" then
+              set_hint(ctx, "1-9 選格式 · Esc 收起")
+            else
+              set_hint(ctx, "1-9 選字 · ←→ 翻頁 · Shift+Del 忘詞 · Esc 收起")
+            end
+          end
+        end
         yield(list.wrap(ctx, row, first, cand))
       end
     end
@@ -181,8 +215,7 @@ local function func(input, env)
     return
   end
   local reading = pending_reading(ctx.input:sub(1, ctx.caret_pos))
-  local raw_keys = (env.engine.schema.config:get_bool("asus_lang/raw_keys") == true)
-    or (ctx and ctx:get_option("raw_keys") == true)
+  local raw_keys = env.cfg_raw_keys or (ctx and ctx:get_option("raw_keys") == true)
   -- Raw keys mode, an earlier segment of the unfinished part: keys that do
   -- not make one syllable (dc = ㄎ + ㄏ) are split into several segments, and
   -- each one shows its own keys inline (a stray key would show nothing).
@@ -195,25 +228,55 @@ local function func(input, env)
   -- keyboard's suggestion bar. (Decided by the candidates themselves: this
   -- also runs for earlier segments, so composition:back() is not this one.)
   local english = 0
+  local en_trailing = false
+  local en_has_email = false
+  local function finish_en_hint()
+    if not en_trailing then return end
+    if english > 1 then
+      if ctx:get_option("ascii_mode") then
+        set_hint(ctx, "Tab 補全 · ↓ 選字")
+      elseif en_has_email then
+        set_hint(ctx, "Tab 補全信箱 · ↓ 選字")
+      else
+        set_hint(ctx, "Tab 切中文 · 連按兩下 Tab 補全 · ↓ 選字")
+      end
+    elseif (ctx:get_property("asus_edit") or "") ~= "" then
+      set_hint(ctx, "↓ 選字 · ←→ 移游標 · Shift+⌫ 忘詞 · Enter 送出")
+    else
+      set_hint(ctx, "")
+    end
+  end
   for cand in input:iter() do
     if raw_done and english == 0 and cand._end < #ctx.input then
       if cand._end > raw_done and cand.type ~= "english" and cand.type ~= "number" then
         local from = math.max(cand.start, raw_done)
         local _, n = ctx.input:sub(cand.start + 1, from):gsub("[ 6347]", "")
-        local stop = utf8.offset(cand.text, n + 1)
+        local extra = 0
+        if cand.comment == "數字" then
+          _, extra = cand.text:gsub("%d", "")
+        end
+        local stop = utf8.offset(cand.text, n + extra + 1)
         local text = (stop and cand.text:sub(1, stop - 1) or cand.text) .. ctx.input:sub(from + 1, cand._end)
         yield(ShadowCandidate(cand, cand.type, text, cand.comment))
         return
       end
     end
     if english > 0 then
-      if cand.type ~= "english" or english > EN_GUESSES then return end
-      yield(cand)
+      if cand.type ~= "english" or english > EN_GUESSES then
+        return
+      end
+      if cand.text:find("@", 1, true) then en_has_email = true end
       english = english + 1
-    elseif cand.type == "english" then
-      env.raw_active = false
+      finish_en_hint()
       yield(cand)
+    elseif cand.type == "english" then
+      if cand._end == #ctx.input then
+        env.raw_active = false
+        en_trailing = true
+      end
       english = 1
+      finish_en_hint()
+      yield(cand)
     elseif keep_rare or not is_rare(cand.text) then
       -- An earlier segment's candidate gets the comment for the input that
       -- ends with it: librime keeps that segment and its menu when BackSpace
@@ -226,10 +289,11 @@ local function func(input, env)
         cand_reading = pending_reading(inp)
       end
       local comment = ""
+      local cont
       if cand.type ~= "english" and cand.comment == "" then
         comment = cand_reading
         -- Autocomplete hint (Tab accepts, see asus_predict.lua).
-        local cont = cand_reading == "" and ctx:get_option("prediction") and complete(cand.text)
+        cont = cand_reading == "" and ctx:get_option("prediction") and complete(cand.text)
         if cont then comment = "⇥" .. cont end
       end
       -- A remembered email address starting with the keys typed (Tab types
@@ -241,6 +305,17 @@ local function func(input, env)
         comment = (comment ~= "" and (comment .. "　") or "") .. typed(inp)
       end
       local is_trailing = (cand._end == #ctx.input) and (ctx.caret_pos == #ctx.input)
+      if is_trailing then
+        if (ctx:get_property("asus_edit") or "") ~= "" then
+          set_hint(ctx, "↓ 選字 · ←→ 移游標 · Shift+⌫ 忘詞 · Enter 送出")
+        elseif mail then
+          set_hint(ctx, "Tab 補全信箱 · ↓ 選字")
+        elseif cont then
+          set_hint(ctx, "連按兩下 Tab 補全 · ↓ 選字")
+        else
+          set_hint(ctx, "")
+        end
+      end
       -- (A shortcut, asus_shortcuts.lua, is shown and committed as its
       -- expansion in raw keys mode too: the owner's choice, 2026-11-18.)
       if raw_keys and is_trailing and reading ~= "" and cand.type ~= "number"
@@ -263,7 +338,7 @@ local function func(input, env)
         yield(cand0)
         yield(cand1)
         return
-      else
+      elseif is_trailing then
         env.raw_active = false
       end
       if comment ~= "" then

@@ -55,7 +55,7 @@ local function load(path)
 end
 
 local function init(env)
-  env.map = load(rime_api.get_user_data_dir() .. "/shortcuts.txt")
+  env.map = require("asus_shared").shortcuts(env.engine.context)
 end
 
 local function func(input, seg, env)

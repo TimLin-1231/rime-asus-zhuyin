@@ -149,26 +149,21 @@ end
 -- tone) in every tone, as the bubble would show them.
 local function same_syllable(env, base)
   if env.same[base] then return env.same[base] end
-  if env.tr == nil then
-    local ok, tr = pcall(function()
-      return Component.Translator(env.engine, "", "script_translator@translator")
-    end)
-    env.tr = ok and tr or false
-    local ok_tw, tw = pcall(Opencc, "t2tw.json")
-    env.tw = ok_tw and tw or false  -- Taiwan forms, as the simplifier gives
-  end
+  local shared = require("asus_shared")
+  local tr = shared.translator(env.engine)
+  local tw = shared.t2tw()
   local found, seen = {}, {}
   for _, tone in ipairs(TONE_KEYS) do
     local q = base .. tone
     local seg = Segment(0, #q)
     seg.tags = Set({ "abc" })
-    local t = env.tr and env.tr:query(q, seg)
+    local t = tr and tr:query(q, seg)
     local n = 0
     if t then
       for c in t:iter() do
         if n >= SAME_SYLLABLE then break end
         if c._end == #q and utf8.len(c.text) == 1 then
-          local ch = env.tw and env.tw:convert(c.text) or c.text
+          local ch = tw and tw:convert(c.text) or c.text
           n = n + 1
           if not seen[ch] and not ch:find('["\\]') then seen[ch], found[#found + 1] = true, ch end
         end

@@ -55,9 +55,10 @@
 
 local zy = require("asus_zhuyin_data")
 local sync = require("asus_sync")
+local shared = require("asus_shared")
 
 local kAccepted, kNoop = 1, 2
-local XK_Delete, XK_space, XK_Return = 0xffff, 0x20, 0xff0d
+local XK_Delete, XK_space, XK_Return, XK_KP_Enter = 0xffff, 0x20, 0xff0d, 0xff8d
 local EXPANDED = "_asus_expanded"  -- set by asus_keys.lua while the menu is expanded
 
 local MAX_PAIR = 4        -- characters in a learned pair (sub-words of a pick)
@@ -73,20 +74,24 @@ local EMAIL_LIST_W = 100  -- weight of an address listed in rime/emails.txt
 
 -- Shared by all sessions (librime-lua runs one Lua state per process).
 local db
-local seg_cc
 local enabled = true
 local half_life = 90 * 86400
 local global_after = 1   -- corrections before a pair applies everywhere (if never undone)
 local en_words           -- lower-case key -> {word=, w=, t=}
 local emails             -- lower-case address -> {text=, w=}
-local orig = nil         -- last top conversion of a whole input: {input=, text=}
-local applied = nil      -- rewrites in the current top: {input=, list of {k,x,c}}
--- Spans forgotten with Shift+BackSpace, until the next commit: {input=,
--- list of {s,e}} (key offsets). (Not dropped when the input is emptied:
--- asus_edit.lua empties it for a moment while it converts afresh.)
-local forgot = nil
-local holding = false    -- asus_edit.lua converts the input afresh: orig stays as it was
+local known_k            -- set of Zhuyin key strings present in c/p/r entries (fast skip)
 local committed_context = true   -- asus_learn/committed_context
+
+-- Fallback per-session state when called without a Context (e.g. unit helpers).
+local fallback_state = {
+  orig = nil, applied = nil, forgot = nil, holding = false,
+  last_char = "", last_text = "", last_time = 0, comp_left = "", comp_prefix = "", key_clean = true,
+}
+
+local function lstate(ctx)
+  local st = ctx and shared.session(ctx)
+  return st and st.learn or fallback_state
+end
 
 -- Storage helpers ------------------------------------------------------------
 -- Values are "name w t|name w t|..." (names never contain spaces or "|"):
@@ -97,11 +102,12 @@ local function decayed(w, t, now)
   return w * 0.5 ^ (math.max(0, now - t) / half_life)
 end
 
+local EMPTY = {}  -- read-only empty map returned on misses (avoids per-miss GC tables)
 local as_read = setmetatable({}, { __mode = "k" })  -- parsed map -> {name = {weight, item}}
 
-local function parse(v, now)
+local function parse(v, now, mutable)
+  if not v or v == "" then return mutable and {} or EMPTY end
   local out, read = {}, {}
-  if not v or v == "" then return out end
   for item in v:gmatch("[^|]+") do
     local name, w, t = item:match("^(.-) ([%d%.e%-]+) (%d+)$")
     if name then
@@ -132,8 +138,13 @@ local function serialize(map, now, keep)
 end
 
 local function fetch(key, now)
+  if not db then return EMPTY end
+  return parse(db:fetch(key), now, false)
+end
+
+local function fetch_mut(key, now)
   if not db then return {} end
-  return parse(db:fetch(key), now)
+  return parse(db:fetch(key), now, true)
 end
 
 local function store(key, map, now, keep)
@@ -143,7 +154,7 @@ end
 
 local function bump(key, name, inc, now, keep)
   if not db then return end
-  local map = fetch(key, now)
+  local map = fetch_mut(key, now)
   map[name] = (map[name] or 0) + inc
   store(key, map, now, keep)
 end
@@ -185,10 +196,17 @@ local function syllables(input)
 end
 
 local function words_of(text)
+  local seg_cc = shared.seg_cc()
   if not seg_cc or not is_cjk_text(text) then return nil end
   local out = {}
   for w in (seg_cc:convert(text) or ""):gmatch("[^|]+") do out[#out + 1] = w end
   return out
+end
+
+local function is_word(s)
+  local seg_cc = shared.seg_cc()
+  local forms = seg_cc and seg_cc:convert_word(s)
+  return forms ~= nil and #forms > 0
 end
 
 -- Setup ----------------------------------------------------------------------
@@ -289,9 +307,27 @@ local function tracked(d)
   return {
     fetch = function(_, k) return d:fetch(k) end,
     query = function(_, prefix) return d:query(prefix) end,
-    update = function(_, k, v) sync.changed(); return d:update(k, v) end,
-    erase = function(_, k) sync.changed(); return d:erase(k) end,
+    update = function(_, k, v) sync.changed(); shared.bump_epoch(); return d:update(k, v) end,
+    erase = function(_, k) sync.changed(); shared.bump_epoch(); return d:erase(k) end,
   }
+end
+
+local function load_known_keys()
+  known_k = {}
+  if not db then return end
+  for _, prefix in ipairs({ "c\t", "p\t", "r\t" }) do
+    local q = db:query(prefix)
+    if q then
+      for k in q:iter() do
+        if k:sub(1, 2) ~= prefix then break end
+        local tab2 = k:find("\t", 3, true)
+        local key = tab2 and k:sub(3, tab2 - 1) or k:sub(3)
+        if key ~= "" then known_k[key] = true end
+      end
+    end
+    q = nil
+  end
+  collectgarbage()  -- release LevelDB iterators now
 end
 
 -- The database stays open for the life of the process (all sessions share
@@ -309,6 +345,7 @@ local function open(config)
     if ok and d and d:open() then raw_db, db = d, tracked(d) else db = false end
     load_english()
     load_emails()
+    load_known_keys()
     -- Multi-device sync (lua/asus_sync.lua): import and export at start.
     if raw_db then
       local ok2, err = pcall(sync.start, {
@@ -316,21 +353,31 @@ local function open(config)
         half_life = function() return half_life end,
         prune = PRUNE,
         keep = { e = 1, m = 1, n = KEEP_NEXT },
-        reload = function() load_english(); load_emails() end,
+        reload = function() load_english(); load_emails(); load_known_keys(); shared.bump_epoch() end,
       }, config)
       if not ok2 and log then log.error("asus_learn.lua: sync: " .. tostring(err)) end
     end
   end
-  if seg_cc == nil then
-    local ok, cc = pcall(Opencc, "asus_seg.json")
-    seg_cc = ok and cc or false
-  end
+  shared.seg_cc()
 end
 
 -- Corrections ----------------------------------------------------------------
 -- Pairs that only differ in these characters (我再→我在) follow the 在/再 rule
 -- of asus_grammar.lua: context only, both neighbours must match.
 local GRAMMAR = { ["在"] = true, ["再"] = true, ["的"] = true, ["得"] = true, ["地"] = true }
+
+local function is_grammar_pair(x, c)
+  local xs, cs = chars(x), chars(c)
+  if #xs ~= #cs then return false end
+  local any = false
+  for i = 1, #xs do
+    if xs[i] ~= cs[i] then
+      if not (GRAMMAR[xs[i]] and GRAMMAR[cs[i]]) then return false end
+      any = true
+    end
+  end
+  return any
+end
 
 local function context_only(x, c)
   local xs, cs = chars(x), chars(c)
@@ -347,28 +394,106 @@ local function own_word(x, now)
   return (fetch("w\t" .. x, now).n or 0) >= OWN_WORD
 end
 
-local function decide(k, x, l, r, now)
+-- Non-empty neighbour context score (never match empty start/end "").
+local function ctx_score(map, l, r)
+  local lv = (l ~= "") and (map["L" .. l] or 0) or 0
+  local rv = (r ~= "") and (map["R" .. r] or 0) or 0
+  return math.max(lv, rv)
+end
+
+-- Both-neighbour context score for context_only pairs (supports both new
+-- "B<l>/<r>" and legacy "B<l><r>" keys; never matches empty l and empty r).
+-- For non-GRAMMAR 1-char words (e.g. 隊+很強), a 2-char right context "R2<r><r2>"
+-- also matches (practically a 3-char phrase).
+local function both_score(map, l, r, r2, allow_r2)
+  local s = 0
+  if l ~= "" or r ~= "" then
+    s = map["B" .. l .. "/" .. r] or map["B" .. l .. r] or 0
+  end
+  if allow_r2 and r ~= "" and r2 and r2 ~= "" then
+    s = math.max(s, map["R2" .. r .. r2] or 0)
+  end
+  return s
+end
+
+-- Pure-LM contextual cohesion (one-sided octagram PMI) of `expected` at
+-- syl[i..j]. Positive (> 0) means the base language model has a genuine
+-- n-gram collocation linking `expected` directly to its left 2-syllable or
+-- right 1-syllable neighbour (保持+中立 +5.16, 廚房很+潔淨 +1.31, 城市+裡 +4.88,
+-- 還好+嗎 +3.39), whereas unrelated contexts score <= 0 (這個+城市 -5.58,
+-- 中立+火車 -24, 關停+說他 -24).
+local COHESION_PROTECT = 0.0
+
+local function pmi_cohesion(engine, syl, i, j, expected)
+  if not engine then return -999 end
+  local kx = table.concat(syl, "", i, j)
+  local wx, nx = shared.clean_weight(engine, kx)
+  if not wx or nx > 1 then return -999 end
+  local best = -999
+  local span_len = j - i + 1
+  -- Left 2-syllable collocation: kl + kx (e.g. 保持+中立, 廚房很+潔淨, 還好+嗎)
+  if i > 1 then
+    local lo = math.max(1, i - 2)
+    local kl = table.concat(syl, "", lo, i - 1)
+    local wkeys = kl .. kx
+    local wt = shared.clean_convert(engine, wkeys)
+    local wcs = wt and chars(wt) or nil
+    local off = i - lo
+    if wcs and #wcs == j - lo + 1 and table.concat(wcs, "", off + 1, off + span_len) == expected then
+      local wl = shared.clean_weight(engine, kl)
+      local ww = shared.clean_weight(engine, wkeys)
+      if wl and ww then best = math.max(best, ww - wl - wx) end
+    end
+  end
+  -- Right 1-syllable collocation: kx + kr1 (e.g. 城市+裡, 對+很)
+  if j < #syl then
+    local kr = syl[j + 1]
+    local wkeys = kx .. kr
+    local wt = shared.clean_convert(engine, wkeys)
+    local wcs = wt and chars(wt) or nil
+    if wcs and #wcs == span_len + 1 and table.concat(wcs, "", 1, span_len) == expected then
+      local wr = shared.clean_weight(engine, kr)
+      local ww = shared.clean_weight(engine, wkeys)
+      if wr and ww then best = math.max(best, ww - wx - wr) end
+    end
+  end
+  return best
+end
+
+local function is_strongly_cohesive(engine, syl, i, j, text, get_clean)
+  local clean_cs, clean_at = get_clean()
+  if not (clean_cs and clean_at and clean_at[i - 1] and clean_at[j]) then return false end
+  if table.concat(clean_cs, "", i, j) ~= text then return false end
+  return pmi_cohesion(engine, syl, i, j, text) > COHESION_PROTECT
+end
+
+local function decide(k, x, l, r, r2, now, engine, syl, i, j, get_clean)
   local cands = fetch("c\t" .. k .. "\t" .. x, now)
-  local own = nil  -- looked up once, only when needed
+  local own = nil       -- looked up once, only when needed
+  local cohesive = nil  -- looked up once, only when needed
   local best, best_score
   for c, wf in pairs(cands) do
     local wr = fetch("c\t" .. k .. "\t" .. c, now)[x] or 0
     local strict = context_only(x, c)
-    local ok = not strict and ((wf >= 1.5 and wf > wr + 1)
-                               or (global_after <= 1 and wf >= 0.9 and wr < PRUNE))
-    if ok then
-      if own == nil then own = own_word(x, now) end
-      ok = not own
+    local f = fetch("x\t" .. k .. "\t" .. x .. "\t" .. c, now)
+    local b = fetch("x\t" .. k .. "\t" .. c .. "\t" .. x, now)
+    local ok
+    if strict then
+      local allow_r2 = not is_grammar_pair(x, c)
+      ok = both_score(f, l, r, r2, allow_r2) > both_score(b, l, r, r2, allow_r2) + 0.1
+    else
+      ok = ctx_score(f, l, r) > ctx_score(b, l, r) + 0.1
     end
-    if not ok then
-      local f = fetch("x\t" .. k .. "\t" .. x .. "\t" .. c, now)
-      local b = fetch("x\t" .. k .. "\t" .. c .. "\t" .. x, now)
-      if strict then
-        local key = "B" .. l .. r
-        ok = (f[key] or 0) > (b[key] or 0) + 0.1
-      else
-        ok = math.max(f["L" .. l] or 0, f["R" .. r] or 0)
-             > math.max(b["L" .. l] or 0, b["R" .. r] or 0) + 0.1
+    if not ok and not strict then
+      local global_ok = (wf >= 1.5 and wf > wr + 1)
+          or (global_after <= 1 and wf >= 0.9 and wr < PRUNE)
+      if global_ok then
+        if own == nil then own = own_word(x, now) end
+        ok = not own
+        if ok and wf < 1.5 then
+          if cohesive == nil then cohesive = is_strongly_cohesive(engine, syl, i, j, x, get_clean) end
+          ok = not cohesive
+        end
       end
     end
     if ok and (best_score == nil or wf - wr > best_score
@@ -376,72 +501,243 @@ local function decide(k, x, l, r, now)
       best, best_score = c, wf - wr
     end
   end
+  if best or j <= i then return best end
+  -- Key-based fallback ("p\t<k>"): when the user learned c for keys k over a
+  -- different wrong homophone (含式 -> 函式, 自豪 -> 志豪) and a new sentence
+  -- produces another non-cohesive homophone (韓式, 治豪, 地回).
+  local p_cands = fetch("p\t" .. k, now)
+  for c, wf in pairs(p_cands) do
+    if c ~= x and not context_only(x, c) then
+      local wr = fetch("c\t" .. k .. "\t" .. c, now)[x] or 0
+      local global_ok = (wf >= 1.5 and wf > wr + 1)
+          or (global_after <= 1 and wf >= 0.9 and wr < PRUNE)
+      if global_ok then
+        if own == nil then own = own_word(x, now) end
+        if not own then
+          if cohesive == nil then cohesive = is_strongly_cohesive(engine, syl, i, j, x, get_clean) end
+          if not cohesive then
+            if best_score == nil or wf - wr > best_score
+                or (wf - wr == best_score and c < best) then
+              best, best_score = c, wf - wr
+            end
+          end
+        end
+      end
+    end
+  end
   return best
 end
 
--- x was learned for keys k instead of the user's own word w (Rime's own
--- user dictionary then prefers x everywhere: 竹科 in 竹刻作品). Back to w
--- unless this context is one where x was chosen.
-local function revert(k, x, l, r, now)
-  local w = db:fetch("r\t" .. k .. "\t" .. x)
-  if not w or w == "1" or w == x or not own_word(w, now) or context_only(w, x) then return nil end
-  local f = fetch("x\t" .. k .. "\t" .. w .. "\t" .. x, now)
-  if (f["L" .. l] or 0) > 0.1 or (f["R" .. r] or 0) > 0.1 then return nil end
-  return w
+-- Check whether terra_pinyin.userdb overrode the pure language model's text
+-- `m` with a previously learned `x` in a context where `x` should not apply
+-- (context_only pair, user's own rival word, broken LM word boundary, or
+-- strong LM collocation for `m`). Never reverts when the pure LM itself
+-- prefers `x` or when asus_tw/asus_grammar produced `x`.
+local function revert(k, x, l, r, r2, now, engine, syl, i, j, cand, get_clean, get_gen)
+  if cand and cand.type == "typo" then return nil end
+  local orig_w = db:fetch("r\t" .. k .. "\t" .. x)
+  if not orig_w or orig_w == "1" or orig_w == x then return nil end
+  local gen_cs = get_gen()
+  if gen_cs and table.concat(gen_cs, "", i, j) ~= x then return nil end
+  local clean_cs, clean_at = get_clean()
+  if not clean_cs then return nil end
+  local m = table.concat(clean_cs, "", i, j)
+  if m == x then return nil end
+  local strict = context_only(m, x)
+  local f1 = fetch("x\t" .. k .. "\t" .. m .. "\t" .. x, now)
+  local b1 = fetch("x\t" .. k .. "\t" .. x .. "\t" .. m, now)
+  local f2 = (orig_w ~= m) and fetch("x\t" .. k .. "\t" .. orig_w .. "\t" .. x, now) or EMPTY
+  local b2 = (orig_w ~= m) and fetch("x\t" .. k .. "\t" .. x .. "\t" .. orig_w, now) or EMPTY
+  if strict then
+    local allow_r2 = not is_grammar_pair(m, x)
+    if both_score(f1, l, r, r2, allow_r2) > both_score(b1, l, r, r2, allow_r2) + 0.1
+        or both_score(f2, l, r, r2, allow_r2) > both_score(b2, l, r, r2, allow_r2) + 0.1 then
+      return nil
+    end
+    -- Grammar pairs (在/再/的/得/地) always require matching context.
+    if is_grammar_pair(m, x) then return m end
+    -- A standalone 1-char composition (e.g. 嗎 after 這樣可以+) has no
+    -- internal context for PMI, so require matching neighbour context.
+    if #syl == 1 then return m end
+    -- Non-grammar 1-char userdb overrides: revert when the pure LM's char
+    -- sits inside an intact word (一定, 決定, 不+要, 走+向) or has strong
+    -- contextual collocation (還好+嗎, 對+很多); otherwise keep (志豪, 訂).
+    if clean_at and not (clean_at[i - 1] and clean_at[j]) then return m end
+    if (l ~= "" and is_word(l .. m)) or (r ~= "" and is_word(m .. r)) then return m end
+    if pmi_cohesion(engine, syl, i, j, m) > COHESION_PROTECT then return m end
+    return nil
+  end
+  if ctx_score(f1, l, r) > ctx_score(b1, l, r) + 0.1
+      or ctx_score(f2, l, r) > ctx_score(b2, l, r) + 0.1 then
+    return nil
+  end
+  if own_word(m, now) then return m end
+  if clean_at and not (clean_at[i - 1] and clean_at[j]) then return m end
+  -- A non-word span (e.g. 藥了) whose base LM's first char forms a real word
+  -- with the committed left char (不+要了 -> 不要) must not override across it.
+  if l ~= "" and not is_word(x) and is_word(l .. chars(m)[1]) then return m end
+  local wf = math.max(fetch("c\t" .. k .. "\t" .. m, now)[x] or 0,
+                      fetch("p\t" .. k, now)[x] or 0)
+  if wf < 1.5 and pmi_cohesion(engine, syl, i, j, m) > COHESION_PROTECT then
+    return m
+  end
+  return nil
 end
 
 -- Rewrite text (one character per syllable) with the learned pairs; returns
 -- the new text and the pairs used, or nil.
-local function rewrite(text, syl, left)
+local function rewrite(engine, cand, text, syl, left)
   local cs = chars(text)
   local n = #cs
   if n ~= #syl or not db then return nil end
+  -- Fast O(1) pre-check: if no span in this segment has any learned entry,
+  -- skip all LevelDB and clean_translator work immediately.
+  if known_k then
+    local any_known = false
+    for i = 1, n do
+      for len = math.min(MAX_RUN, n - i + 1), 1, -1 do
+        if known_k[table.concat(syl, "", i, i + len - 1)] then any_known = true; break end
+      end
+      if any_known then break end
+    end
+    if not any_known then return nil end
+  end
   local now = os.time()
-  local out, used = {}, {}
+  local seg_keys
+  local clean_loaded, clean_cs, clean_at = false, nil, nil
+  local function get_clean()
+    if not clean_loaded then
+      clean_loaded = true
+      seg_keys = seg_keys or table.concat(syl)
+      local ct, at = shared.clean_info(engine, seg_keys)
+      if ct then
+        local ccs = chars(ct)
+        if #ccs == n then clean_cs, clean_at = ccs, at end
+      end
+    end
+    return clean_cs, clean_at
+  end
+  local gen_loaded, gen_cs = false, nil
+  local function get_gen()
+    if not gen_loaded then
+      gen_loaded = true
+      if cand then
+        local ok, g = pcall(function() return cand:get_genuine() end)
+        if ok and g and g.text then
+          local gt = g.text
+          local ctx = engine and engine.context
+          if (not ctx) or (ctx:get_option("zh_hant_tw") ~= false and not ctx:get_option("zh_hans")) then
+            local tw = shared.t2tw()
+            if tw then gt = tw:convert(gt) or gt end
+          end
+          local gcs = chars(gt)
+          if #gcs == n then gen_cs = gcs end
+        end
+      end
+    end
+    return gen_cs
+  end
+  local out, used, changed = {}, {}, false
   local i = 1
   while i <= n do
     local hit = false
     for len = math.min(MAX_RUN, n - i + 1), 1, -1 do
-      local k = table.concat(syl, "", i, i + len - 1)
-      local x = table.concat(cs, "", i, i + len - 1)
+      local j = i + len - 1
+      local k = table.concat(syl, "", i, j)
+      if known_k and not known_k[k] then goto next_len end
+      local x = table.concat(cs, "", i, j)
       local l = out[#out] or left
-      local c = decide(k, x, l, cs[i + len] or "", now)
-      if not c and len >= 2 then c = revert(k, x, l, cs[i + len] or "", now) end
+      local r = cs[i + len] or ""
+      local r2 = cs[i + len + 1] or ""
+      local c = decide(k, x, l, r, r2, now, engine, syl, i, j, get_clean)
+      local from_decide = (c ~= nil)
+      local kept_multi = false
+      if not c then
+        c = revert(k, x, l, r, r2, now, engine, syl, i, j, cand, get_clean, get_gen)
+        if not c and len >= 2 and db:fetch("r\t" .. k .. "\t" .. x) then
+          -- Approved keeping a learned multi-char word: do not fall through
+          -- to len = 1 and shred it with a single-char revert.
+          kept_multi = true
+        end
+      end
       if c then
+        -- If the pure LM had fused syl[i-1] with syl[i] (e.g. 我根治|豪 -> 我跟|志豪),
+        -- re-convert the 1-2 syllables immediately before i now that the boundary is free.
+        if from_decide and i > 1 and #out == i - 1 then
+          local _, at = get_clean()
+          if at and not at[i - 1] then
+            local pstart = math.max(1, i - 2)
+            local pkeys = table.concat(syl, "", pstart, i - 1)
+            local ptext = shared.clean_convert(engine, pkeys)
+            local pcs = ptext and chars(ptext) or nil
+            if pcs and #pcs == i - pstart then
+              for pi = 1, #pcs do out[pstart + pi - 1] = pcs[pi] end
+            end
+          end
+        end
         for _, ch in ipairs(chars(c)) do out[#out + 1] = ch end
-        used[#used + 1] = { k, x, c }
+        if from_decide then used[#used + 1] = { k, x, c } end
+        changed = true
+        i = i + len
+        hit = true
+        break
+      elseif kept_multi then
+        for idx = i, j do out[#out + 1] = cs[idx] end
         i = i + len
         hit = true
         break
       end
+      ::next_len::
     end
     if not hit then
       out[#out + 1] = cs[i]
       i = i + 1
     end
   end
-  if #used == 0 then return nil end
+  if not changed then return nil end
   return table.concat(out), used
 end
 
-local function learn_pair(k, x, c, l, r, w, now)
+local function learn_pair(k, x, c, l, r, r2, w, now)
+  if known_k then known_k[k] = true end
   bump("c\t" .. k .. "\t" .. x, c, w, now)
+  local strict = context_only(x, c)
+  if not strict and (utf8.len(c) or 0) >= 2 then
+    bump("p\t" .. k, c, w, now)
+  end
   -- The user chose c for keys k instead of x (asus_typo.lua, and below).
   db:update("r\t" .. k .. "\t" .. c, x)
   local key = "x\t" .. k .. "\t" .. x .. "\t" .. c
-  local map = fetch(key, now)
-  if context_only(x, c) then
-    map["B" .. l .. r] = (map["B" .. l .. r] or 0) + w
+  local map = fetch_mut(key, now)
+  if strict then
+    if l ~= "" or r ~= "" then
+      local bk = "B" .. l .. "/" .. r
+      map[bk] = (map[bk] or 0) + w
+    end
+    if not is_grammar_pair(x, c) and r ~= "" and r2 and r2 ~= "" then
+      local rk = "R2" .. r .. r2
+      map[rk] = (map[rk] or 0) + w
+    end
   else
-    map["L" .. l] = (map["L" .. l] or 0) + w
-    map["R" .. r] = (map["R" .. r] or 0) + w
+    if l ~= "" then map["L" .. l] = (map["L" .. l] or 0) + w end
+    if r ~= "" then map["R" .. r] = (map["R" .. r] or 0) + w end
   end
   store(key, map, now)
 end
 
+-- Function characters that should never absorb an adjacent 1-char correction
+-- into a 2-char global pair (e.g. 吃+藥了 must keep 藥->要 as 1-char strict,
+-- not promote 要了->藥了 globally).
+local NO_EXPAND = {}
+for ch in ("了的得地嗎呢吧啊呀喔嘛我你妳他她它們很也都就在再不沒是有要會能去來"):gmatch("[%z\1-\127\194-\244][\128-\191]*") do
+  NO_EXPAND[ch] = true
+end
+
 -- Compare the conversion shown before the user's picks with what was
 -- committed, and learn every changed word.
-local function learn_corrections(ctx, final, now, picks, forgot, left)
+local function learn_corrections(ctx, final, now, picks, forgot_now, left)
+  local ls = lstate(ctx)
+  local orig = ls.orig
   if not orig or orig.input ~= ctx.input or final == orig.text then return end
   -- Keys picked as Zhuyin (asus_compact.lua; ㄚ for 8␣) are no correction.
   if final:find("\227\132[\133-\175]") then return end
@@ -453,8 +749,8 @@ local function learn_corrections(ctx, final, now, picks, forgot, left)
   for i, off in ipairs(starts) do index[off] = i end  -- byte offset -> syllable
   -- Syllables i..j touch a span forgotten in this input (Shift+BackSpace)?
   local function forgotten(i, j)
-    if not forgot or forgot.input ~= ctx.input then return false end
-    for _, f in ipairs(forgot.list) do
+    if not forgot_now or forgot_now.input ~= ctx.input then return false end
+    for _, f in ipairs(forgot_now.list) do
       if starts[i] < f[2] and starts[j + 1] > f[1] then return true end
     end
     return false
@@ -500,7 +796,7 @@ local function learn_corrections(ctx, final, now, picks, forgot, left)
       if o ~= f and not forgotten(i, j) then
         local k = table.concat(syl, "", i, j)
         if fetch("c\t" .. k .. "\t" .. f, now)[o] then
-          learn_pair(k, o, f, fc[i - 1] or left, fc[j + 1] or "", 1, now)
+          learn_pair(k, o, f, fc[i - 1] or left, fc[j + 1] or "", fc[j + 2] or "", 1, now)
           seen[k .. "\t" .. o] = true
         end
       end
@@ -513,10 +809,23 @@ local function learn_corrections(ctx, final, now, picks, forgot, left)
       seen[k .. "\t" .. o] = true
       -- (The conversion shown after a forget is no correction; a pick is.)
       if run.w < 1 and forgotten(i, j) then return end
-      learn_pair(k, o, table.concat(fc, "", i, j), fc[i - 1] or left, fc[j + 1] or "", run.w, now)
+      learn_pair(k, o, table.concat(fc, "", i, j), fc[i - 1] or left, fc[j + 1] or "", fc[j + 2] or "", run.w, now)
     end
     if run.a == run.b then
       emit(run.a, run.b)
+      -- If a single-character correction sits inside a 2-char content word of
+      -- orig or final (e.g. 自豪 -> 志豪, 遞回 -> 遞迴), also learn the 2-char
+      -- pair so it generalizes to other homophone splits (治豪 -> 志豪, 地回 -> 遞迴).
+      -- Never expand across grammatical particles (要+了 -> 藥了 stays 1-char strict).
+      if not is_grammar_pair(oc[run.a], fc[run.a]) then
+        if run.a < #fc and fc[run.a + 1] == oc[run.a + 1] and not NO_EXPAND[fc[run.a + 1]]
+            and (is_word(oc[run.a] .. oc[run.a + 1]) or is_word(fc[run.a] .. fc[run.a + 1])) then
+          emit(run.a, run.a + 1)
+        elseif run.a > 1 and fc[run.a - 1] == oc[run.a - 1] and not NO_EXPAND[fc[run.a - 1]]
+            and (is_word(oc[run.a - 1] .. oc[run.a]) or is_word(fc[run.a - 1] .. fc[run.a])) then
+          emit(run.a - 1, run.a)
+        end
+      end
     else
       for i = run.a, run.b do
         for j = i + 1, math.min(run.b, i + MAX_PAIR - 1) do
@@ -529,6 +838,7 @@ local function learn_corrections(ctx, final, now, picks, forgot, left)
       if n > MAX_PAIR and n <= MAX_RUN then emit(run.a, run.b) end
     end
   end
+  if next(seen) ~= nil then shared.invalidate_caches(ctx) end
 end
 
 -- English --------------------------------------------------------------------
@@ -540,11 +850,6 @@ local function learn_english(word, w, now)
 end
 
 -- Next words -----------------------------------------------------------------
-local function is_word(s)
-  local forms = seg_cc and seg_cc:convert_word(s)
-  return forms ~= nil and #forms > 0
-end
-
 local function learn_next(prev, word, w, now)
   local n = utf8.len(word)
   if n < 2 or n > 4 then return end
@@ -580,28 +885,38 @@ end
 -- committed. An accepted prediction or autocompletion (asus_predict.lua,
 -- committed past the context) is reported through committed().
 local CONTEXT_PAUSE = 10   -- seconds
-local last_char, last_time = "", 0  -- last character committed, and when
-local comp_left = ""       -- left context of the current composition
-local key_clean = true     -- the key being processed keeps last_char
 
-local function note_commit(text)
+local function note_commit(text, ctx)
+  local ls = lstate(ctx)
   local cs = chars(text or "")
   local ch = cs[#cs] or ""
-  last_char = is_cjk_text(ch) and ch or ""
-  last_time = os.time()
+  ls.last_char = is_cjk_text(ch) and ch or ""
+  if ls.last_char ~= "" then
+    local tail = {}
+    for i = math.max(1, #cs - 3), #cs do
+      if is_cjk_text(cs[i]) then tail[#tail + 1] = cs[i] else tail = {} end
+    end
+    ls.last_text = table.concat(tail)
+  else
+    ls.last_text = ""
+  end
+  ls.last_time = os.time()
 end
 
 local XK_Tab = 0xff09
 local function note_key(key, ctx)
   local code = key.keycode
   if code >= 0xffe1 and code <= 0xffee then return end  -- a modifier alone
+  local ls = lstate(ctx)
   local shortcut = (key:ctrl() or key:alt()) and code ~= XK_Delete
   local char = code >= 0x20 and code < 0x7f and string.char(code) or nil
   local clean
   if ctx.input == "" then  -- (this key may start the next composition)
     clean = not shortcut and not key:shift() and char ~= nil and char:match("^[%w%-;,./]$") ~= nil
             and not ctx:get_option("ascii_mode")
-    comp_left = (clean and os.time() - last_time <= CONTEXT_PAUSE) and last_char or ""
+    local within = clean and (os.time() - ls.last_time <= CONTEXT_PAUSE)
+    ls.comp_left = within and ls.last_char or ""
+    ls.comp_prefix = within and ls.last_text or ""
   elseif ctx:get_option("ascii_mode") then
     clean = false
   else
@@ -609,14 +924,15 @@ local function note_key(key, ctx)
             and not (code >= 0xff80 and code <= 0xffbd)  -- numpad
             and not (key:shift() and char and not char:match("^%a$"))  -- punctuation
   end
-  key_clean = clean
-  if not clean then last_char = "" end
+  ls.key_clean = clean
+  if not clean then ls.last_char, ls.last_text = "", "" end
 end
 
 -- Processor ------------------------------------------------------------------
 local processor = {}
 
 function processor.init(env)
+  shared.retain(env)
   open(env.engine.schema.config)
   env.prev_word = nil
   env.picks = {}  -- "start:end" of segments the user picked a candidate for
@@ -624,17 +940,19 @@ function processor.init(env)
   if not enabled then return end
   local ctx = env.engine.context
   env.update_conn = ctx.update_notifier:connect(function(c)
-    if c.input == "" then env.picks, env.num_picks = {}, {} end
+    local ls = lstate(c)
+    if c.input == "" and not ls.holding then env.picks, env.num_picks = {}, {} end
   end)
   env.commit_conn = ctx.commit_notifier:connect(function(c)
+    local ls = lstate(c)
     local picks, num_picks = env.picks, env.num_picks
     env.picks, env.num_picks = {}, {}
-    local forgot_now = forgot
-    forgot = nil
+    local forgot_now = ls.forgot
+    ls.forgot = nil
     local text = c:get_commit_text() or ""
     -- This composition's left context; this commit is the next one's.
-    local left = committed_context and comp_left or ""
-    note_commit(key_clean and text or "")
+    local left = committed_context and ls.comp_left or ""
+    note_commit(ls.key_clean and text or "", c)
     if not db then return end
     local now = os.time()
     local input = c.input
@@ -722,21 +1040,21 @@ function processor.init(env)
 end
 
 function processor.fini(env)
-  for _, conn in ipairs({ env.commit_conn, env.update_conn }) do
-    conn:disconnect()
-  end
+  if env.commit_conn then env.commit_conn:disconnect() end
+  if env.update_conn then env.update_conn:disconnect() end
+  shared.release(env)
 end
 
 -- Forget everything learned that produced `text`.
 local function forget_chosen(text, now)
-  for _, prefix in ipairs({ "c\t", "x\t" }) do
+  for _, prefix in ipairs({ "c\t", "p\t", "x\t" }) do
     local q = db:query(prefix)
     local edits = {}
     if q then
       for k, v in q:iter() do
         if k:sub(1, 2) ~= prefix then break end
-        if prefix == "c\t" then
-          local map = parse(v, now)
+        if prefix == "c\t" or prefix == "p\t" then
+          local map = parse(v, now, true)
           if map[text] then
             map[text] = nil
             edits[#edits + 1] = { k, map, text }
@@ -758,9 +1076,16 @@ end
 local function forget_pair(k, x, c, now)
   db:erase("r\t" .. k .. "\t" .. c)
   local key = "c\t" .. k .. "\t" .. x
-  local map = fetch(key, now)
+  local map = fetch_mut(key, now)
   map[c] = nil
   store(key, map, now)
+  local pkey = "p\t" .. k
+  local pmap = fetch_mut(pkey, now)
+  if pmap[c] then
+    pmap[c] = nil
+    store(pkey, pmap, now)
+    sync.forgot(pkey, c)
+  end
   db:erase("x\t" .. k .. "\t" .. x .. "\t" .. c)
   sync.forgot("r\t" .. k .. "\t" .. c)
   sync.forgot(key, c)
@@ -771,10 +1096,10 @@ end
 -- text of each span {s=, e=, text=} (key offsets in input). Looked up by the
 -- span's keys: one prefix query ("c\t<keys>\t") and one fetch ("r") each.
 -- Returns the spans where something was learned (now forgotten).
-local function forget_spans(input, spans)
+local function forget_spans(input, spans, ctx)
   if not enabled or not db then return {} end
   local now = os.time()
-  local found, edits = {}, {}
+  local found, edits, queried = {}, {}, false
   for _, sp in ipairs(spans) do
     local syl = syllables(input:sub(sp.s + 1, sp.e))
     if syl and is_cjk_text(sp.text) and utf8.len(sp.text) == #syl then
@@ -783,59 +1108,65 @@ local function forget_spans(input, spans)
       local xs = {}
       local q = db:query(prefix)
       if q then
+        queried = true
         for key, v in q:iter() do
           if key:sub(1, #prefix) ~= prefix then break end
           local x = key:sub(#prefix + 1)
-          if x ~= sp.text and parse(v, now)[sp.text] then xs[#xs + 1] = x end
+          if x ~= sp.text and parse(v, now, false)[sp.text] then xs[#xs + 1] = x end
         end
       end
       q = nil
-      -- (The reverse entry alone: chosen once, the pair has faded since.)
-      if #xs > 0 or db:fetch("r\t" .. k .. "\t" .. sp.text) then
+      -- (The reverse entry alone, or key-fallback p: chosen once, the pair has faded since.)
+      if #xs > 0 or db:fetch("r\t" .. k .. "\t" .. sp.text) or fetch("p\t" .. k, now)[sp.text] then
         found[#found + 1] = sp
         edits[#edits + 1] = { k, sp.text, xs }
       end
     end
   end
+  if queried then collectgarbage() end  -- always release LevelDB iterators even on 0 edits
   if #edits == 0 then return found end
-  collectgarbage()  -- release the LevelDB iterators before writing
   for _, e in ipairs(edits) do
     for _, x in ipairs(e[3]) do forget_pair(e[1], x, e[2], now) end
+    local pkey = "p\t" .. e[1]
+    local pmap = fetch_mut(pkey, now)
+    if pmap[e[2]] then
+      pmap[e[2]] = nil
+      store(pkey, pmap, now)
+      sync.forgot(pkey, e[2])
+    end
     db:erase("r\t" .. e[1] .. "\t" .. e[2])
     sync.forgot("r\t" .. e[1] .. "\t" .. e[2])
   end
-  forgot = (forgot and forgot.input == input) and forgot or { input = input, list = {} }
-  for _, sp in ipairs(found) do forgot.list[#forgot.list + 1] = { sp.s, sp.e } end
-  if applied and applied.input == input then applied = nil end
+  local ls = lstate(ctx)
+  ls.forgot = (ls.forgot and ls.forgot.input == input) and ls.forgot or { input = input, list = {} }
+  for _, sp in ipairs(found) do ls.forgot.list[#ls.forgot.list + 1] = { sp.s, sp.e } end
+  if ls.applied and ls.applied.input == input then ls.applied = nil end
+  shared.invalidate_caches(ctx)
   return found
 end
 
 -- Delete Rime's own user phrase `text` for `keys` (what Shift+Delete does
--- for the highlighted candidate). env: the caller's, which keeps a translator
--- and a Memory of the schema's dictionary for it.
+-- for the highlighted candidate). env: the caller's, which keeps a Memory of
+-- the schema's dictionary for it.
 local function forget_user_phrase(env, keys, text)
   if not enabled or not db then return false end
-  if env.forget_tr == nil then
-    local ok, tr = pcall(function()
-      return Component.Translator(env.engine, "", "script_translator@translator")
-    end)
-    env.forget_tr = ok and tr or false
+  local tr = shared.translator(env.engine)
+  local tw_cc = shared.t2tw()
+  if env.forget_mem == nil then
     local ok2, mem = pcall(function() return Memory(env.engine, env.engine.schema, "translator") end)
     env.forget_mem = ok2 and mem or false
-    local ok3, tw = pcall(Opencc, "t2tw.json")
-    env.forget_tw = ok3 and tw or false
   end
-  if not env.forget_tr or not env.forget_mem then return false end
+  if not tr or not env.forget_mem then return false end
   local seg = Segment(0, #keys)
   seg.tags = Set({ "abc" })
-  local t = env.forget_tr:query(keys, seg)
+  local t = tr:query(keys, seg)
   if not t then return false end
   local done, n = false, 0
   for c in t:iter() do
     n = n + 1
     if n > 60 then break end
     if c._end == #keys and c.type == "user_phrase" then
-      local tw = env.forget_tw and env.forget_tw:convert(c.text) or c.text
+      local tw = tw_cc and tw_cc:convert(c.text) or c.text
       if c.text == text or tw == text then
         local ok, ph = pcall(function() return c:get_genuine():to_phrase() end)
         if ok and ph then
@@ -861,7 +1192,10 @@ local function note_pick(key, env)
   if code >= 0x31 and code <= 0x39 then  -- 1-9 on the current page
     local page_size = env.engine.schema.page_size
     index = seg.selected_index - seg.selected_index % page_size + (code - 0x31)
-  elseif code == XK_space or code == XK_Return then
+  elseif code >= 0xffb1 and code <= 0xffb9 then  -- numpad 1-9
+    local page_size = env.engine.schema.page_size
+    index = seg.selected_index - seg.selected_index % page_size + (code - 0xffb1)
+  elseif code == XK_space or code == XK_Return or code == XK_KP_Enter then
     index = seg.selected_index
   else
     return
@@ -890,13 +1224,13 @@ end
 
 function processor.func(key, env)
   if not enabled or not db or key:release() then return kNoop end
-  sync.tick()  -- (a sync requested by the settings app; a due export)
-  note_key(key, env.engine.context)
+  local ctx = env.engine.context
+  sync.tick(ctx:is_composing())  -- (never blocks while composing)
+  note_key(key, ctx)
   if key.keycode ~= XK_Delete or not (key:shift() or key:ctrl()) or key:alt() then
     note_pick(key, env)
     return kNoop
   end
-  local ctx = env.engine.context
   if not ctx:is_composing() then return kNoop end
   local seg = ctx.composition:back()
   if not seg then return kNoop end
@@ -917,19 +1251,22 @@ function processor.func(key, env)
     ctx:refresh_non_confirmed_composition()
     return kAccepted
   end
+  local ls = lstate(ctx)
   if cand.type == "english" then
     local k = cand.text:lower()
     db:erase("e\t" .. k)
     sync.forgot("e\t" .. k)
     en_words[k] = nil
-  elseif applied and applied.input == ctx.input and seg.start == 0 and seg.selected_index == 0 then
-    -- The top conversion was rewritten: undo those rewrites.
-    for _, p in ipairs(applied.list) do forget_pair(p[1], p[2], p[3], now) end
-    applied = nil
+  elseif ls.applied and ls.applied.input == ctx.input and seg.start == 0
+      and (seg.selected_index == 0 or (not ctx:get_option(EXPANDED) and seg.selected_index == 1)) then
+    -- The top conversion was rewritten: undo those rewrites (row 1 in raw_keys mode).
+    for _, p in ipairs(ls.applied.list) do forget_pair(p[1], p[2], p[3], now) end
+    ls.applied = nil
   else
     forget_chosen(cand.text, now)
   end
   ctx:delete_current_selection()  -- Rime's own user phrase, if any
+  shared.invalidate_caches(ctx)
   ctx:refresh_non_confirmed_composition()
   return kAccepted
 end
@@ -937,8 +1274,13 @@ end
 -- Filter ---------------------------------------------------------------------
 local function filter(input, env)
   local ctx = env.engine.context
+  if not enabled or not db or (ctx:get_property("asus_edit") or "") ~= "" then
+    for cand in input:iter() do yield(cand) end
+    return
+  end
   local comp = ctx.composition
-  local seg = (enabled and db and not comp:empty()) and comp:back() or nil
+  local seg = (not comp:empty()) and comp:back() or nil
+  local ls = lstate(ctx)
   local first, top = true, nil
   for cand in input:iter() do
     if first then
@@ -948,7 +1290,7 @@ local function filter(input, env)
         local syl = syllables(ctx.input:sub(seg.start + 1, seg._end))
         if syl then
           -- (At the start: the character committed right before.)
-          local left = (seg.start == 0 and committed_context) and comp_left or ""
+          local left = (seg.start == 0 and committed_context) and ls.comp_left or ""
           if seg.start > 0 then  -- last character of the segments before
             local ok, segs = pcall(function() return comp:toSegmentation():get_segments() end)
             for _, s in ipairs(ok and segs or {}) do
@@ -959,19 +1301,20 @@ local function filter(input, env)
               end
             end
           end
-          local text, used = rewrite(cand.text, syl, left)
+          local text, used = rewrite(env.engine, cand, cand.text, syl, left)
           if text then
-            out = ShadowCandidate(cand, cand.type, text, cand.comment ~= "" and cand.comment or "學")
+            local mark = (#used > 0 and cand.comment == "") and "學" or cand.comment
+            out = ShadowCandidate(cand, cand.type, text, mark)
             top = text
-            if seg.start == 0 then applied = { input = ctx.input, list = used } end
+            if seg.start == 0 then
+              ls.applied = (#used > 0) and { input = ctx.input, list = used } or nil
+            end
           elseif seg.start == 0 then
-            applied = nil
+            ls.applied = nil
           end
         end
-        -- (Not while asus_edit.lua rebuilds the composition around its cursor.)
-        if seg.start == 0 and seg._end == #ctx.input and (ctx:get_property("asus_edit") or "") == ""
-            and not holding then
-          orig = { input = ctx.input, text = out.text }
+        if seg.start == 0 and seg._end == #ctx.input and not ls.holding then
+          ls.orig = { input = ctx.input, text = out.text }
         end
       end
       yield(out)
@@ -1058,7 +1401,9 @@ end
 -- Has the user ever picked `text` for `keys`? (Such text is never treated
 -- as a typo by asus_typo.lua.)
 local function chosen(keys, text)
-  return enabled and db and db:fetch("r\t" .. keys .. "\t" .. text) ~= nil or false
+  if not enabled or not db then return false end
+  if known_k and not known_k[keys] then return false end
+  return db:fetch("r\t" .. keys .. "\t" .. text) ~= nil
 end
 
 return { processor = processor, filter = filter, predict = predict, banned = banned, chosen = chosen,
@@ -1068,6 +1413,7 @@ return { processor = processor, filter = filter, predict = predict, banned = ban
          emails_for = emails_for, forget_email = forget_email, committed = note_commit,
          forget_spans = forget_spans, forget_user_phrase = forget_user_phrase, MAX_RUN = MAX_RUN,
          words_of = words_of,
+         committed_prefix = function(ctx) local ls = lstate(ctx); return committed_context and ls.comp_prefix or "" end,
          db = function() return raw_db end,  -- (tests)
-         hold = function(on) holding = on and true or false end,
+         hold = function(on, ctx) lstate(ctx).holding = on and true or false end,
          open = function(config) open(config) end }

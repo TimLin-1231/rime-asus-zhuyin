@@ -249,6 +249,9 @@ def build_next_table(cc_dir: Path, personal_words: bool = True) -> int:
 TW_MIN_ESSAY = 50   # X must be a real word (essay.txt weight)
 TW_MIN_COUNT = 20   # Y must be common in Taiwan (McBopomofo count)
 PARTICLES = set("的得地在再")
+# Taiwan orthography pairs that OpenCC's t2tw.json does not already rewrite
+# (賬->帳, 界面->介面, 坐標軸->座標軸, 坐位->座位).
+TW_VARIANT_PAIRS = {("賬", "帳"), ("界", "介"), ("坐", "座")}
 
 
 def build_tw_table(cc_dir: Path) -> int:
@@ -266,7 +269,7 @@ def build_tw_table(cc_dir: Path) -> int:
     come after, still win in their context).
     """
     from build_lexicon import PREFER_OVER
-    from zhuyin import pinyin_to_symbols, symbols_to_keys, weasel_root
+    from zhuyin import pinyin_to_symbols, reading_keys, symbols_to_keys, weasel_root
 
     def norm(syl: str) -> str:
         return syl.replace("ˉ", "")
@@ -278,6 +281,7 @@ def build_tw_table(cc_dir: Path) -> int:
             occ[word] = int(n)
     # Taiwan words by reading: (syllables...) -> (count, word)
     by_reading: dict[tuple[str, ...], tuple[int, str]] = {}
+    by_reading_var: dict[tuple[str, ...], tuple[int, str]] = {}  # lower threshold for pure TW_VARIANT_PAIRS
     preferred = {word for word, _ in PREFER_OVER}
     mcb_readings: dict[str, set[tuple[str, ...]]] = {}  # (only the preferred words)
     for line in (MCB_DIR / "BPMFMappings.txt").read_text(encoding="utf-8").splitlines():
@@ -288,9 +292,11 @@ def build_tw_table(cc_dir: Path) -> int:
         if word in preferred:
             mcb_readings.setdefault(word, set()).add(syls)
         n = occ.get(word, 0)
-        if 2 <= len(word) <= 4 and len(syls) == len(word) and n >= TW_MIN_COUNT:
-            if syls not in by_reading or n > by_reading[syls][0]:
+        if 2 <= len(word) <= 4 and len(syls) == len(word):
+            if n >= TW_MIN_COUNT and (syls not in by_reading or n > by_reading[syls][0]):
                 by_reading[syls] = (n, word)
+            if n >= 2 and (syls not in by_reading_var or n > by_reading_var[syls][0]):
+                by_reading_var[syls] = (n, word)
     # Every reading of every character (terra_pinyin).
     readings: dict[str, set[str]] = {}
     data = weasel_root() / "data"
@@ -306,24 +312,51 @@ def build_tw_table(cc_dir: Path) -> int:
             except Exception:
                 pass
     lines = []
+    seen_x: set[str] = set()
     for line in (data / "essay.txt").read_text(encoding="utf-8").splitlines():
         word, _, w = line.partition("\t")
-        if not (2 <= len(word) <= 4) or not w.isdigit() or int(w) < TW_MIN_ESSAY or occ.get(word, 0):
+        if not (2 <= len(word) <= 4) or not w.isdigit() or int(w) < TW_MIN_ESSAY:
             continue
+        m_occ = occ.get(word, 0)
         options = [sorted(readings.get(ch, ())) for ch in word]
         if not all(options):
             continue
         best = None
-        for combo in itertools.product(*options):
-            hit = by_reading.get(tuple(combo))
-            # Only a variant spelling: one character differs (坐標 -> 座標);
-            # two differing characters are different words (愛與 / 礙於).
-            # 的/得/地 and 在/再 are lua/asus_grammar.lua's job (有效地 stays).
-            diff = [(a, b) for a, b in zip(word, hit[1]) if a != b] if hit else []
-            if (hit and len(diff) == 1 and not set(diff[0]) <= PARTICLES
-                    and (best is None or hit[0] > best[0])):
-                best = (hit[0], hit[1], combo)
-        if best:
+        if m_occ == 0:
+            for combo in itertools.product(*options):
+                hit = by_reading.get(tuple(combo))
+                # Only a variant spelling: one character differs (坐標 -> 座標);
+                # two differing characters are different words (愛與 / 礙於).
+                # 的/得/地 and 在/再 are lua/asus_grammar.lua's job (有效地 stays).
+                diff = [(a, b) for a, b in zip(word, hit[1]) if a != b] if hit else []
+                if (hit and len(diff) == 1 and not set(diff[0]) <= PARTICLES
+                        and (best is None or hit[0] > best[0])):
+                    best = (hit[0], hit[1], combo)
+        # Taiwan orthography pairs not covered by t2tw (界面->介面, 坐標軸->座標軸,
+        # 賬單->帳單, 賬戶->帳戶, 結賬->結帳).
+        if best is None:
+            for combo in itertools.product(*options):
+                hit = by_reading_var.get(tuple(combo))
+                diff = [(a, b) for a, b in zip(word, hit[1]) if a != b] if hit else []
+                if not (hit and len(diff) == 1 and diff[0] in TW_VARIANT_PAIRS):
+                    continue
+                ok = (m_occ == 0 and hit[0] >= 2) or (
+                    m_occ > 0 and hit[0] >= max(TW_MIN_COUNT, int(2.5 * m_occ)))
+                if ok and (best is None or hit[0] > best[0]):
+                    best = (hit[0], hit[1], combo)
+        # Taiwan always writes 帳 (never 賬) for accounting terms (入賬->入帳, 算賬->算帳).
+        if best is None and "賬" in word:
+            tw_word = word.replace("賬", "帳")
+            try:
+                ks = "".join(reading_keys(tw_word)[0]).replace(" ", "_")
+                if word not in seen_x:
+                    seen_x.add(word)
+                    lines.append(f"{word}\t{tw_word},{ks}")
+                continue
+            except Exception:
+                pass
+        if best and word not in seen_x:
+            seen_x.add(word)
             keys = symbols_to_keys(" ".join(best[2])).replace(" ", "_")
             lines.append(f"{word}\t{best[1]},{keys}")
     for word, rival in PREFER_OVER:
@@ -455,11 +488,13 @@ def build_next_word_table(cc_dir: Path, freq: float = NEXT_WORD_FREQ, top: int =
         word, _, n = line.rpartition(" ")
         if word and n.isdigit() and all("㐀" <= ch <= "鿿" for ch in word):
             occ[word] = max(occ.get(word, 0), int(n))
+    bad_chars = set("着裏爲麪賬羣啓綫够却峯滙纔")
+    bad_words = {"免費", "小組", "看該", "寫博", "博客", "網易", "新浪", "搜狐", "百度"}
     follow: dict[str, dict[str, float]] = {}
     for key, value in entries.items():
         for j in range(1, len(key)):
             a, b = key[:j], key[j:]
-            if a in occ and b in occ:
+            if a in occ and b in occ and not (set(b) & bad_chars) and b not in bad_words:
                 score = value / 10000 + freq * math.log(occ[b] + 1)
                 d = follow.setdefault(a, {})
                 if score > d.get(b, -1e9):

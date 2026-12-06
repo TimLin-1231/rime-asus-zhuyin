@@ -208,7 +208,8 @@ local function settle(ctx, key)
   ctx:set_property(AUTO, "")
   local code = key.keycode
   if key.modifier == 0 and (code == XK_BackSpace or code == XK_Escape) then
-    lang.keep_word(typed:match("(%a+)%.?$"))
+    local w = typed:match("(%a+)%.?$")
+    if w then lang.keep_word(w) end
     ctx:refresh_non_confirmed_composition()
     return true
   end
@@ -228,7 +229,7 @@ local function note_pick(ctx, key, env)
   if code >= 0x31 and code <= 0x39 then
     local page_size = env.engine.schema.page_size
     index = seg.selected_index - seg.selected_index % page_size + (code - 0x31)
-  elseif code == XK_space or code == XK_Return then
+  elseif code == XK_space or code == XK_Return or code == 0xff8d then
     index = seg.selected_index
   end
   local cand = index and index > 0 and seg:get_candidate_at(index)
@@ -310,14 +311,26 @@ local function handle(key, env)
   local plain = not key:ctrl() and not key:alt() and not key:super()
   if settle(ctx, key) then return kAccepted end
 
-  -- Next words on offer: Tab types the first and a space; anything else
-  -- dismisses them.
+  -- Next words on offer: Tab types the first and a space; Ctrl+1..3 picks
+  -- the 1st/2nd/3rd word; anything else dismisses them.
   local offer = next_words(ctx)
   if offer then
-    local cand = offer:get_candidate_at(0)
+    if offer.menu then offer.menu:prepare(NEXT_SHOW) end
+    local pick_idx
+    if key.modifier == 0 and code == XK_Tab then
+      pick_idx = 0
+    elseif key:ctrl() and not key:alt() and not key:shift() then
+      if code >= 0x31 and code <= 0x33 then
+        pick_idx = code - 0x31
+      elseif code >= 0xffb1 and code <= 0xffb3 then
+        pick_idx = code - 0xffb1
+      end
+    end
+    local cand = pick_idx ~= nil and offer:get_candidate_at(pick_idx) or nil
     local word = cand and cand.comment or ""
     ctx:clear()
-    if key.modifier == 0 and code == XK_Tab and word ~= "" then
+    ctx:set_property("asus_hint", "")
+    if pick_idx ~= nil and word ~= "" then
       commit_text(env, word .. " ")
       local last = word:match("(%a[%a']*)$") or ""  -- (of a phrase; none after a full stop)
       ctx:set_property("asus_en_prev", last:lower())
@@ -347,7 +360,7 @@ local function handle(key, env)
       end
       return kNoop
     end
-    if code == XK_Return and plain then
+    if (code == XK_Return or code == 0xff8d) and plain then
       ctx:commit()
       return kAccepted  -- Enter picked from the list; it is not passed on
     end

@@ -55,10 +55,23 @@ local function is_letters(s)
 end
 
 -- Plan the input afresh: drops every selection (as asus_lang.finalize does).
+-- Guarded with tab_busy + learn.hold so a 1-char replan (temporarily empty
+-- input) never triggers update_notifier to clear FORCE/STATE or learn picks.
 local function replan(ctx)
   local input = ctx.input
-  ctx.input = input:sub(1, #input - 1)
-  ctx.input = input
+  if input == "" then return end
+  local shared = require("asus_shared")
+  local learn = require("asus_learn")
+  local st = shared.session(ctx)
+  if st then st.tab_busy = true end
+  learn.hold(true, ctx)
+  local ok, err = pcall(function()
+    ctx.input = input:sub(1, #input - 1)
+    ctx.input = input
+  end)
+  learn.hold(false, ctx)
+  if st then st.tab_busy = false end
+  if not ok and log then log.error("asus_tab.lua: replan: " .. tostring(err)) end
 end
 
 -- Keys after the last tone key, if adding the first tone makes them end in a
@@ -135,7 +148,8 @@ local function init(env)
   end)
   -- Emptied (Esc, BackSpace): the next input starts afresh.
   env.update_conn = ctx.update_notifier:connect(function(c)
-    if c.input == "" and (c:get_property(FORCE) or "") ~= "" then
+    local st = require("asus_shared").session(c)
+    if (not st or not st.tab_busy) and c.input == "" and (c:get_property(FORCE) or "") ~= "" then
       c:set_property(STATE, "")
       c:set_property(FORCE, "")
     end

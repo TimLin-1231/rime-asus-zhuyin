@@ -10,6 +10,7 @@
 -- Must come before asus_compact in engine/filters.
 
 local zy = require("asus_zhuyin_data")
+local learn = require("asus_learn")
 
 local DE, ZAI = "2k7", "y94"  -- Dachen keys of ㄉㄜ˙ and ㄗㄞˋ
 
@@ -55,6 +56,17 @@ local ZAI_PREV = set([[正 還 一直 都 也 現 存 實 所 好 自]])
 local ZAI_NEXT = set([[家 這裡 那裡 哪 哪裡 公司 學校 桌 網路 圖書館 廚房 包包 床 外面 裡面 上面
   路上 台灣 中 上]])
 
+-- Compound nouns starting with a DE2_NEXT character where 的 must stay
+-- (台灣的好處, 公司的比例, 專案裡過程, 大多數人的過去).
+local DE_KEEP_NEXT = set([[好處 好友 好人 好事 好朋友 好消息 好地方 好機會 好方法 好東西 好主意
+  比例 比率 比賽 比喻 比重 正常 正式 正確 正面 正當 正義 過程 過去 過客 過錯
+  多數 多半 多餘 道理 到處 方向 方面]])
+
+-- Characters after 先 / 完 that make a noun or adverb (先生, 先前, 完全, 完美)
+-- rather than the sequence marker 先…再 / V完…再.
+local XIAN_NOT_SEQ = set("生 進 前 後 天 人 輩 例 驅 鋒")
+local WAN_NOT_SEQ = set("全 美 整 善 備")
+
 -- UTF-8 string -> array of characters.
 local function chars(s)
   local out = {}
@@ -86,7 +98,13 @@ local function window_has(cs, i, n, words)
   for j = lo, i do
     for len = 1, 3 do
       if j + len - 1 > i then break end
-      if words[table.concat(cs, "", j, j + len - 1)] then return true end
+      local w = table.concat(cs, "", j, j + len - 1)
+      if words[w] then
+        local nxt = cs[j + len]
+        if not ((w == "先" and nxt and XIAN_NOT_SEQ[nxt]) or (w == "完" and nxt and WAN_NOT_SEQ[nxt])) then
+          return true
+        end
+      end
     end
   end
   return false
@@ -99,7 +117,7 @@ local function syllables(input)
     local found
     for len = math.min(5, #input - pos + 1), 1, -1 do
       local s = input:sub(pos, pos + len - 1)
-      if zy.toned[s] then found = s; break end
+      if zy.toned[s] or (zy.word_toned and zy.word_toned[s]) then found = s; break end
     end
     if not found then return nil end
     out[#out + 1] = found
@@ -109,20 +127,31 @@ local function syllables(input)
 end
 
 -- Apply the rules; returns the corrected text or nil if unchanged.
-local function correct(text, keys)
-  local cs = chars(text)
-  if #cs ~= #keys then return nil end
+-- prefix: optional read-only Chinese text committed right before this segment.
+local function correct(text, keys, prefix)
+  local seg_cs = chars(text)
+  if #seg_cs ~= #keys then return nil end
+  local pre_cs = (prefix and prefix ~= "") and chars(prefix) or {}
+  local off = #pre_cs
+  local cs = {}
+  for i = 1, off do cs[i] = pre_cs[i] end
+  for i = 1, #seg_cs do cs[off + i] = seg_cs[i] end
   local changed = false
-  for i, ch in ipairs(cs) do
-    local k = keys[i]
+  for idx, k in ipairs(keys) do
+    local i = off + idx
+    local ch = cs[i]
     if k == DE and (ch == "的" or ch == "得" or ch == "地") and i > 1 then
       local want
-      if right_has(cs, i + 1, DE2_NEXT) and not left_has(cs, i - 1, POSSESSOR) then
+      -- At the start of a new composition (idx == 1), a preceding committed
+      -- verb (我買+的很便宜) is usually a relative clause ("what I bought"),
+      -- so only apply DE2_NEXT when the character before 的 is in this segment.
+      if idx > 1 and right_has(cs, i + 1, DE2_NEXT) and not right_has(cs, i + 1, DE_KEEP_NEXT)
+          and not left_has(cs, i - 1, POSSESSOR) then
         want = "得"
       elseif left_has(cs, i - 1, DI_PREV) and i < #cs and not right_has(cs, i + 1, NOUN_NEXT) then
         want = "地"
       end
-      if want and want ~= ch then cs[i] = want; changed = true end
+      if want and want ~= ch then cs[i] = want; seg_cs[idx] = want; changed = true end
     elseif k == ZAI and (ch == "在" or ch == "再") then
       local want
       if left_has(cs, i - 1, ZAI_PREV) or right_has(cs, i + 1, ZAI_NEXT) then
@@ -132,27 +161,34 @@ local function correct(text, keys)
           or (i + 3 <= #cs and cs[i + 1] == cs[i + 3] and cs[i + 2] == "一") then
         want = "再"  -- incl. 再想一想 (V一V)
       end
-      if want and want ~= ch then cs[i] = want; changed = true end
+      if want and want ~= ch then cs[i] = want; seg_cs[idx] = want; changed = true end
     end
   end
-  return changed and table.concat(cs) or nil
+  return changed and table.concat(seg_cs) or nil
 end
 
 local function func(input, env)
   local ctx = env.engine.context
-  local keys = syllables(ctx.input)
-  local first = true
+  if (ctx:get_property("asus_edit") or "") ~= "" then
+    for cand in input:iter() do yield(cand) end
+    return
+  end
+  local first, top = true, nil
   for cand in input:iter() do
-    if first and keys then
+    if first then
       first = false
-      local fixed = correct(cand.text, keys)
+      local seg_keys = ctx.input:sub(cand.start + 1, cand._end)
+      local keys = syllables(seg_keys)
+      local prefix = (cand.start == 0) and learn.committed_prefix(ctx) or ""
+      local fixed = keys and correct(cand.text, keys, prefix)
       if fixed then
+        top = fixed
         yield(ShadowCandidate(cand, cand.type, fixed, cand.comment))
+        yield(cand)  -- keep the LM's own conversion one pick away
       else
         yield(cand)
       end
-    else
-      first = false
+    elseif cand.text ~= top then
       yield(cand)
     end
   end

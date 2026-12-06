@@ -45,6 +45,7 @@
 
 local zy = require("asus_zhuyin_data")
 local learn = require("asus_learn")
+local shared = require("asus_shared")
 
 -- ㄓㄔㄕㄖㄗㄘㄙ are syllables on their own, so almost any letter string parses
 -- as toneless Zhuyin; toneless syllables must cost more than an unfinished one.
@@ -62,7 +63,9 @@ local C_EN_JOIN = 1.5   -- two English words with nothing between them (CP + Ujp
 local C_EN_BASE_CTX = 0.3  -- English base cost right after an English commit
 local C_EN_PREFIX = 1.0    -- extra cost of an unfinished word (prefix of a common word)
 local C_EN_FIX = 1.5       -- extra cost of a misspelt word (one letter off a common word)
-local C_FIX_MIN_LEN = 5    -- shortest misspelling taken as English
+local C_EN_AUTOFIX = 1.25  -- extra cost of a confirmed autocorrect typo (usefull, happend, peopel, taht...)
+local C_EN_INFL = 0.8      -- extra cost of a regular inflection of a known stem (configs, refactored)
+local C_FIX_MIN_LEN = 5    -- shortest misspelling taken as English (4-letter top-300 typos handled separately)
 local MAX_SYLLABLE = 5
 local C_FIX = 1.2        -- below a toneless syllable (1.5), above any real syllable
 local C_FIX_DIGIT = 2.5  -- the same for a digit key + a whole syllable: above a number
@@ -106,13 +109,17 @@ local function load_costs(config)
 end
 
 -- "Raw keys first" inline preedit mode configuration (Milestone 1).
--- Reads asus_lang/raw_keys from schema config and checks ctx:get_option("raw_keys"),
+-- Caches schema config bool on env and checks ctx:get_option("raw_keys"),
 -- returning a boolean defaulting to false when nil.
 local function load_raw_keys(env)
-  local raw = env.engine.schema.config:get_bool("asus_lang/raw_keys")
+  local raw = env._cfg_raw_keys
+  if raw == nil then
+    raw = (env.engine.schema.config:get_bool("asus_lang/raw_keys") == true)
+    env._cfg_raw_keys = raw
+  end
   local ctx = env.engine.context
   local opt = ctx and ctx:get_option("raw_keys")
-  return (raw == true) or (opt == true)
+  return raw or (opt == true)
 end
 
 local ZHUYIN_KEYS = "1qaz2wsxedcrfv5tgbyhnujm8ik,9ol.0p;/- 6347"
@@ -175,14 +182,34 @@ local prefix_memo, prefix_memo_input = {}, nil
 local fix_cc
 local fix_memo, guess_memo = {}, {}
 
--- The memos only serve one input: librime-lua collects garbage on every
--- call, so whatever piles up here makes every later key slower.
+-- Keep memos across keystrokes of the same composition (extending or
+-- shortening the same input) while capping total size so librime-lua's
+-- per-call GC stays tiny.
+local MEMO_MAX = 256
+local memo_n, prefix_memo_n = 0, 0
+local memo_epoch = -1
+local function check_memo_epoch()
+  local ep = shared.db_epoch()
+  if ep ~= memo_epoch then
+    memo, memo_n = {}, 0
+    prefix_memo, prefix_memo_n = {}, 0
+    fix_memo, guess_memo = {}, {}
+    memo_epoch = ep
+  end
+end
 local function fresh_memos(input)
-  if memo_input ~= input then memo, memo_input = {}, input end
-  if prefix_memo_input ~= input then
-    prefix_memo, prefix_memo_input = {}, input
+  check_memo_epoch()
+  local same_comp = memo_input and input ~= "" and memo_input ~= ""
+      and (input:sub(1, #memo_input) == memo_input or memo_input:sub(1, #input) == input)
+  if not same_comp or memo_n >= MEMO_MAX then
+    memo, memo_n = {}, 0
+  end
+  memo_input = input
+  if not same_comp or prefix_memo_n >= MEMO_MAX then
+    prefix_memo, prefix_memo_n = {}, 0
     fix_memo, guess_memo = {}, {}
   end
+  prefix_memo_input = input
 end
 
 -- The words that most often follow an English word (opencc/asus_en_follow),
@@ -233,6 +260,7 @@ end
 -- Best common word starting with key (>= 3 lowercase letters): {word=, rank=} or nil.
 local function english_prefix(key)
   if #key < 3 or not prefix_cc then return nil end
+  check_memo_epoch()
   local hit = prefix_memo[key]
   if hit ~= nil then return hit or nil end
   local entry = learn.complete_english(key) or false  -- learned words first
@@ -256,18 +284,21 @@ local function english_prefix(key)
     end
   end
   prefix_memo[key] = entry
+  prefix_memo_n = prefix_memo_n + 1
   return entry or nil
 end
 
 -- key (lowercase) -> {word=, rank=} or nil
 local function english(key)
   if #key > max_en_len then return nil end
+  check_memo_epoch()
   local hit = memo[key]
   if hit ~= nil then return hit or nil end
   -- Words the user has committed as English (lua/asus_learn.lua) rank first.
   local learned = learn.english(key)
   if learned then
     memo[key] = learned
+    memo_n = memo_n + 1
     return learned
   end
   local entry = false
@@ -281,6 +312,7 @@ local function english(key)
     end
   end
   memo[key] = entry
+  memo_n = memo_n + 1
   return entry or nil
 end
 
@@ -394,6 +426,7 @@ local C_FIX_SCORE = 1.5  -- a correction ranks as if 10^1.5 times rarer per edit
 -- Words to suggest for typed English key (lower case): completions of an
 -- unfinished word and corrections of a misspelt one, best first.
 local function guesses(key, entry)
+  check_memo_epoch()
   local memo_key = prev_word .. " " .. key
   local hit = guess_memo[memo_key]
   if hit then return hit end
@@ -668,7 +701,7 @@ local function has_typo_fix(tok)
   local hit = typo_memo[tok]
   if hit == nil then
     hit = typo_memo_old[tok]
-    if hit == nil then hit = #require("asus_typo").variants(tok) > 0 end
+    if hit == nil then hit = require("asus_typo").has_fix(tok) end
     if typo_memo_n >= TYPO_MEMO_MAX then
       typo_memo, typo_memo_old, typo_memo_old_n, typo_memo_n = {}, typo_memo, typo_memo_n, 0
     end
@@ -747,15 +780,46 @@ local function word_cost(tok, en_ctx, at_end)
   if en_ctx and SHORT_WORDS[tok:lower()] then best = math.min(best or math.huge, base) end
   -- dont, doesnt, im: a contraction typed without its apostrophe (Tab adds it)
   if CONTRACTION_OF[tok:lower()] then best = math.min(best or math.huge, base + C_EN_RANK * 2) end
-  -- A misspelt word one letter off a common word (recieve) is English too,
-  -- unless the keys read naturally as toneless Zhuyin (clgck = ㄏㄠㄕㄏㄜ).
-  if not best and #tok >= C_FIX_MIN_LEN and tok:match("^%l+$") and not zhuyin_like(tok) then
-    local fix = corrections(tok)[1]
-    if fix and fix.dist == 1 then
-      -- (The lexicon's rank, as for any word: the correction table's ranks
-      -- only order the suggestions.)
-      local lex = english(fix.word:lower())
-      best = base + C_EN_RANK * math.log((lex and lex.rank or fix.rank) + 1, 10) + C_EN_FIX
+  -- Regular English inflections of a known stem (configs, refactored, caching):
+  -- cheaper than splitting off the trailing letter as unfinished Zhuyin, while
+  -- more expensive than a toned Chinese syllable after the stem.
+  if not best and #tok >= 5 and tok:match("^%l+$") and not zhuyin_like(tok) then
+    local stem
+    for _, suf in ipairs({ "ing", "ed", "es", "s" }) do
+      if #tok - #suf >= 4 and tok:sub(-#suf) == suf then
+        local cand_stem = tok:sub(1, -#suf - 1)
+        local se = english(cand_stem)
+        if not se and (suf == "ed" or suf == "ing") then se = english(cand_stem .. "e") end
+        if se then stem = se; break end
+      end
+    end
+    if stem then
+      -- Zero-rank stems like "config" still get a reasonable inflection cost
+      -- so configs stays English instead of splitting as config + ㄋ.
+      local r = math.min(stem.rank, 20000)
+      best = base + C_EN_RANK * math.log(r + 1, 10) + C_EN_INFL
+    end
+  end
+  -- A misspelt word one letter off a common word (recieve, usefull, happend,
+  -- peopel) is English too, unless the keys read naturally as toneless Zhuyin
+  -- (clgck = ㄏㄠㄕㄏㄜ) and are not a confirmed autocorrect target.
+  if not best and tok:match("^%l+$") then
+    local zlike = zhuyin_like(tok)
+    local auto = autocorrect(tok, true)
+    if #tok >= C_FIX_MIN_LEN and (not zlike or auto ~= nil) then
+      local fix = corrections(tok)[1]
+      if fix and fix.dist == 1 then
+        -- (The lexicon's rank, as for any word: the correction table's ranks
+        -- only order the suggestions.)
+        local lex = english(fix.word:lower())
+        local extra = auto and C_EN_AUTOFIX or C_EN_FIX
+        best = base + C_EN_RANK * math.log((lex and lex.rank or fix.rank) + 1, 10) + extra
+      end
+    elseif #tok == 4 and not zlike and auto then
+      local lex = english(auto:lower())
+      if lex and lex.rank <= 500 then
+        best = base + C_EN_RANK * math.log(lex.rank + 1, 10) + C_EN_AUTOFIX
+      end
     end
   end
   -- Capitalised tokens (GPU, GPT4, USB-C) are English even if unknown.
@@ -885,6 +949,7 @@ end
 -- (2026 + . then 5): digits at its start are a number, not a syllable.
 -- glue: the run follows a word committed with a half-width character after
 -- it ("file.", see glue_of): English at its start may finish that word.
+local FROMS = { "none", "zh", "zx", "en", "num" }
 local function plan_run(run, en_ctx, final, num_ctx, glue)
   local n = #run
   local INF = math.huge
@@ -895,52 +960,74 @@ local function plan_run(run, en_ctx, final, num_ctx, glue)
   local best, back = {}, {}
   for i = 1, n + 1 do best[i] = { zh = INF, zx = INF, en = INF, num = INF, none = INF }; back[i] = {} end
   best[1].none = 0
-  local function relax(i, from_lang, j, lang, cost, kind, slip)
-    local base = best[i][from_lang]
-    if base == INF or cost == nil then return end
-    local from = (from_lang == "zx") and "zh" or from_lang
-    local switch = (from ~= "none" and lang ~= "none" and from ~= lang) and C_SWITCH or 0
-    if from_lang == "en" and kind == "en" and best[i].en_word then switch = C_EN_JOIN end
-    local total = base + cost + switch + ((slip and from_lang == "zx") and again or 0)
-    local to_lang = (lang == "none") and from_lang or (slip == "toneless") and "zx" or lang
-    if total < best[j + 1][to_lang] then
-      best[j + 1][to_lang] = total
-      back[j + 1][to_lang] = { i = i, from = from_lang, kind = kind }
-      if to_lang == "en" then best[j + 1].en_word = (kind == "en") end
+  local function relax_all(i, j, lang, cost, kind, slip)
+    if cost == nil then return end
+    local bi = best[i]
+    local bj = best[j + 1]
+    local backj = back[j + 1]
+    for f = 1, 5 do
+      local from_lang = FROMS[f]
+      local base = bi[from_lang]
+      if base < INF then
+        local from = (from_lang == "zx") and "zh" or from_lang
+        local switch = (from ~= "none" and lang ~= "none" and from ~= lang) and C_SWITCH or 0
+        if from_lang == "en" and kind == "en" and bi.en_word then switch = C_EN_JOIN end
+        local total = base + cost + switch + ((slip and from_lang == "zx") and again or 0)
+        local to_lang = (lang == "none") and from_lang or (slip == "toneless") and "zx" or lang
+        if total < bj[to_lang] then
+          bj[to_lang] = total
+          backj[to_lang] = { i = i, from = from_lang, kind = kind }
+          if to_lang == "en" then bj.en_word = (kind == "en") end
+        end
+      end
     end
   end
   for i = 1, n do
-    for _, from in ipairs({ "none", "zh", "zx", "en", "num" }) do
-      if best[i][from] < INF then
-        -- Zhuyin syllables
-        for j = i, math.min(n, i + MAX_SYLLABLE - 1) do
-          local tok = run:sub(i, j)
-          if tok:find("[%u'+#@_]") then break end
-          local c, slip = zh_cost(tok, j == n and not (final and tok:match("^[125890]+$")))
-          relax(i, from, j, "zh", c, "zh", slip)
-          -- (Also where tok could be a lone initial with a tone key, C_ABBR.)
-          if not zy.toned[tok] and #tok >= 2 and TONE_KEYS[tok:sub(-1)] and has_typo_fix(tok) then
-            -- Digits alone (13 is not ㄅ + a missing key + ˇ), or digits and
-            -- then a whole syllable (3點, 10日), are first of all a number:
-            -- a number the user typed must never be taken for a slip.
-            local rest = tok:match("^%d+(.*)$")
-            local digit = rest and (rest == "" or zy.toned[rest])
-            relax(i, from, j, "zh", digit and C_FIX_DIGIT or C_FIX, "fix", "fix")
-          elseif #tok >= 3 and TONE_KEYS[tok:sub(-2, -2)] and not TONE_KEYS[tok:sub(-1)]
-              and zy.toned[tok:sub(1, -3) .. tok:sub(-1) .. tok:sub(-2, -2)] then
-            -- The tone key pressed before the syllable's last key (ㄨˇㄛ for
-            -- 我). A syllable and then a digit is a number here too (是8月),
-            -- except at the very end, where asus_typo.lua lets the language
-            -- model choose between 見面 and 見密0 and keeps the digit if it
-            -- was one.
-            local digit = j < n and tok:match("%d$") and zy.toned[tok:sub(1, -2)]
-            local cost = digit and C_FIX_DIGIT or C_FIX - 0.05
-            if final and j == n then cost = C_FIX_FINAL end
-            relax(i, from, j, "zh", cost, "fix", "fix")
+    local bi = best[i]
+    if bi.none < INF or bi.zh < INF or bi.zx < INF or bi.en < INF or bi.num < INF then
+      local ch_i = run:sub(i, i)
+      -- Zhuyin syllables
+      for j = i, math.min(n, i + MAX_SYLLABLE - 1) do
+        local tok = run:sub(i, j)
+        if tok:find("[%u'+#@_]") then break end
+        local c, slip = zh_cost(tok, j == n and not (final and tok:match("^[125890]+$")))
+        -- Reduplicated word-only neutral-tone syllable (謝謝 vu,4+vu,7, 弟弟 2u4+2u7,
+        -- 妹妹 au4+au7, 看看 d04+d07): real Chinese, not a typo (fixes raw_keys
+        -- breaking on 謝謝+sup without hiding end-of-sentence slips in dev_typo_end).
+        local is_wt_redup = false
+        if not c and zy.word_toned and zy.word_toned[tok] and i > 2 and bi.zh < INF then
+          local body = tok:sub(1, -2)
+          if #body > 0 and i - #body - 1 >= 1 and TONE_KEYS[run:sub(i - 1, i - 1)]
+              and run:sub(i - #body - 1, i - 2) == body then
+            c = 0
+            is_wt_redup = true
           end
         end
-        -- English words / capitalised runs
-        local caps = is_upper(run:sub(i, i))
+        relax_all(i, j, "zh", c, "zh", slip)
+        -- (Also where tok could be a lone initial with a tone key, C_ABBR.)
+        if not zy.toned[tok] and not is_wt_redup and #tok >= 2 and TONE_KEYS[tok:sub(-1)] and has_typo_fix(tok) then
+          -- Digits alone (13 is not ㄅ + a missing key + ˇ), or digits and
+          -- then a whole syllable (3點, 10日), are first of all a number:
+          -- a number the user typed must never be taken for a slip.
+          local rest = tok:match("^%d+(.*)$")
+          local digit = rest and (rest == "" or zy.toned[rest])
+          relax_all(i, j, "zh", digit and C_FIX_DIGIT or C_FIX, "fix", "fix")
+        elseif #tok >= 3 and TONE_KEYS[tok:sub(-2, -2)] and not TONE_KEYS[tok:sub(-1)]
+            and zy.toned[tok:sub(1, -3) .. tok:sub(-1) .. tok:sub(-2, -2)] then
+          -- The tone key pressed before the syllable's last key (ㄨˇㄛ for
+          -- 我). A syllable and then a digit is a number here too (是8月),
+          -- except at the very end, where asus_typo.lua lets the language
+          -- model choose between 見面 and 見密0 and keeps the digit if it
+          -- was one.
+          local digit = j < n and tok:match("%d$") and zy.toned[tok:sub(1, -2)]
+          local cost = digit and C_FIX_DIGIT or C_FIX - 0.05
+          if final and j == n then cost = C_FIX_FINAL end
+          relax_all(i, j, "zh", cost, "fix", "fix")
+        end
+      end
+      -- English words / capitalised runs
+      local caps = is_upper(ch_i)
+      if ch_i:match("%a") then
         for j = i + 1, math.min(n, i + math.max(max_en_len, 32) - 1) do
           local tok = run:sub(i, j)
           if not (tok:match("^%a[%a%-'.,]*$") or (caps and tok:match("^%u[%w%-]*[+#]*[.,]?$"))
@@ -965,73 +1052,74 @@ local function plan_run(run, en_ctx, final, num_ctx, glue)
           if j == n and en_ctx and #tok >= 3 and tok:match("^%l+$") and follows_previous(tok) then
             cost = math.min(cost or math.huge, C_EN_BASE_CTX + C_EN_PREFIX)
           end
-          relax(i, from, j, "en", cost, "en")
+          relax_all(i, j, "en", cost, "en")
         end
-        -- email addresses (name@host.com): the @ decides where it starts
-        if run:find("@", i, true) and run:sub(i, i):match("%w") then
-          for j = (run:find("@", i, true)), n do
+      end
+      -- email addresses (name@host.com): the @ decides where it starts
+      local at_pos = run:find("@", i, true)
+      if at_pos and ch_i:match("%w") then
+        for j = at_pos, n do
+          local tok = run:sub(i, j)
+          if not tok:match("^%w[%w._%%+%-]*@[%w.%-]*$") then break end
+          if j == n or not run:sub(j + 1, j + 1):match("[%w.%-]") then
+            relax_all(i, j, "en", en_cost(tok, en_ctx, j == n), "en")
+          end
+        end
+      end
+      if caps then
+        relax_all(i, i, "en", C_CAPS, "en")  -- single capital letter
+      elseif en_ctx and SHORT_WORDS[ch_i] then
+        relax_all(i, i, "en", C_EN_BASE_CTX, "en")  -- "a" after English
+      end
+      if glue and i == 1 and ch_i:match("%a") then  -- I' + m
+        relax_all(i, i, "en", en_cost(glue .. ch_i, true, n == 1), "en")
+      end
+      -- version numbers: v2.3, py3.11, r1.2.10. Only where a syllable could
+      -- start (at the start of the run or after a tone key), and only where
+      -- the letters and the first digit cannot be Zhuyin (u8 = ㄧㄚ,
+      -- ji3 = 我): ru8.3 / ji3 + 2026.5 / ...ul5.1 stay Chinese.
+      if (i == 1 or TONE_KEYS[run:sub(i - 1, i - 1)]) and ch_i:match("%a") then
+        local letters, digit = run:match("^(%a%a?%a?)(%d)", i)
+        local head = letters and (letters:lower() .. digit)
+        if head and not (zy.toned[head] or zy.toneless[head] or zy.prefix[head]) then
+          for j = i + #letters + 2, math.min(n, i + 15) do
             local tok = run:sub(i, j)
-            if not tok:match("^%w[%w._%%+%-]*@[%w.%-]*$") then break end
-            if j == n or not run:sub(j + 1, j + 1):match("[%w.%-]") then
-              relax(i, from, j, "en", en_cost(tok, en_ctx, j == n), "en")
+            if not tok:match("^%a+%d+%.?[%d.]*$") then break end
+            if tok:find(".", 1, true) and tok:match("%d$") and not tok:find("..", 1, true) then
+              relax_all(i, j, "en", C_VERSION, "en")
             end
           end
         end
-        if is_upper(run:sub(i, i)) then
-          relax(i, from, i, "en", C_CAPS, "en")  -- single capital letter
-        elseif en_ctx and SHORT_WORDS[run:sub(i, i)] then
-          relax(i, from, i, "en", C_EN_BASE_CTX, "en")  -- "a" after English
-        end
-        if glue and i == 1 and run:sub(i, i):match("%a") then  -- I' + m
-          relax(i, from, i, "en", en_cost(glue .. run:sub(i, i), true, n == 1), "en")
-        end
-        -- version numbers: v2.3, py3.11, r1.2.10. Only where a syllable could
-        -- start (at the start of the run or after a tone key), and only where
-        -- the letters and the first digit cannot be Zhuyin (u8 = ㄧㄚ,
-        -- ji3 = 我): ru8.3 / ji3 + 2026.5 / ...ul5.1 stay Chinese.
-        if (i == 1 or TONE_KEYS[run:sub(i - 1, i - 1)]) and run:sub(i, i):match("%a") then
-          local letters, digit = run:match("^(%a%a?%a?)(%d)", i)
-          local head = letters and (letters:lower() .. digit)
-          if head and not (zy.toned[head] or zy.toneless[head] or zy.prefix[head]) then
-            for j = i + #letters + 2, math.min(n, i + 15) do
-              local tok = run:sub(i, j)
-              if not tok:match("^%a+%d+%.?[%d.]*$") then break end
-              if tok:find(".", 1, true) and tok:match("%d$") and not tok:find("..", 1, true) then
-                relax(i, from, j, "en", C_VERSION, "en")
-              end
+      end
+      -- numbers: 2026, 3.14, 10,000, and 2026, / 2026. (number_state)
+      if ch_i:match("%d") then
+        local prev = (i > 1) and run:sub(i - 1, i - 1) or " "
+        local open = not TONE_KEYS[prev] and not prev:match("%d")
+        for j = i, n do
+          local tok = run:sub(i, j)
+          local state = number_state(tok)
+          if not state then break end
+          local cost = C_NUM + C_NUM_DIGIT * #tok
+          if state == "trail" then
+            cost = cost + C_NUM_TRAIL
+          elseif j == n and not final and not (num_ctx and i == 1) then
+            -- Still typing a syllable? (10 -> 辦, 2832 -> 打 + ㄉ...)
+            for k = 1, math.min(3, #tok) do
+              local tail = tok:sub(-k)
+              if zy.prefix[tail] or zy.toneless[tail] then cost = cost + C_NUM_END; break end
             end
           end
-        end
-        -- numbers: 2026, 3.14, 10,000, and 2026, / 2026. (number_state)
-        if run:sub(i, i):match("%d") then
-          local prev = (i > 1) and run:sub(i - 1, i - 1) or " "
-          local open = not TONE_KEYS[prev] and not prev:match("%d")
-          for j = i, n do
-            local tok = run:sub(i, j)
-            local state = number_state(tok)
-            if not state then break end
-            local cost = C_NUM + C_NUM_DIGIT * #tok
-            if state == "trail" then
-              cost = cost + C_NUM_TRAIL
-            elseif j == n and not final and not (num_ctx and i == 1) then
-              -- Still typing a syllable? (10 -> 辦, 2832 -> 打 + ㄉ...)
-              for k = 1, math.min(3, #tok) do
-                local tail = tok:sub(-k)
-                if zy.prefix[tail] or zy.toneless[tail] then cost = cost + C_NUM_END; break end
-              end
-            end
-            if open then cost = cost + C_NUM_OPEN end
-            if state ~= "part" or j == n then
-              relax(i, from, j, "num", cost, "num")
-            end
+          if open then cost = cost + C_NUM_OPEN end
+          if state ~= "part" or j == n then
+            relax_all(i, j, "num", cost, "num")
           end
         end
-        -- stray key; an apostrophe (+ # @ _) no word takes is kept as it is
-        if JOINS[run:sub(i, i)] then
-          relax(i, from, i, "en", C_STRAY, "lit")
-        else
-          relax(i, from, i, "none", C_STRAY, "stray")
-        end
+      end
+      -- stray key; an apostrophe (+ # @ _) no word takes is kept as it is
+      if JOINS[ch_i] then
+        relax_all(i, i, "en", C_STRAY, "lit")
+      else
+        relax_all(i, i, "none", C_STRAY, "stray")
       end
     end
   end
@@ -1102,7 +1190,7 @@ end
 -- second candidate instead; whichever the user picks is remembered for that
 -- syllable after that character (asus_learn.lua, "d" entries) and decides
 -- from then on.
-local NUM_NEW, NUM_NEW_MEASURE, NUM_LONGER = math.huge, 0.5, 0
+local NUM_NEW, NUM_NEW_MEASURE, NUM_LONGER = math.huge, -1.5, 0
 local NUM_NEW_START = 10  -- a new number as the very first thing typed
 local NUMBER_MARK = "數字"  -- comment of a candidate with digit keys read as digits
 
@@ -1113,7 +1201,8 @@ local function head_syllables(keys)
   while pos <= #keys do
     local found
     for len = math.min(MAX_SYLLABLE, #keys - pos + 1), 1, -1 do
-      if zy.toned[keys:sub(pos, pos + len - 1)] then found = len; break end
+      local s = keys:sub(pos, pos + len - 1)
+      if zy.toned[s] or (zy.word_toned and zy.word_toned[s]) then found = len; break end
     end
     if not found then break end
     out[#out + 1] = keys:sub(pos, pos + found - 1)
@@ -1123,25 +1212,8 @@ local function head_syllables(keys)
 end
 
 local function lm_weight(env, keys)
-  local w = env.lm[keys]
-  if w ~= nil then return w or nil end
-  w = false
-  local seg = Segment(0, #keys)
-  seg.tags = Set({ "abc" })
-  local t = env.tr:query(keys, seg)
-  if t then
-    for c in t:iter() do
-      if c._end == #keys then
-        local ok, ph = pcall(function() return c:get_genuine():to_phrase() end)
-        if ok and ph then w = ph.weight end
-      end
-      break
-    end
-  end
-  if env.lm_n >= 2000 then env.lm, env.lm_n = {}, 0 end
-  env.lm[keys] = w
-  env.lm_n = env.lm_n + 1
-  return w or nil
+  local w = shared.weight(env.engine, keys)
+  return w
 end
 
 -- Where does an English word end? ---------------------------------------------
@@ -1168,7 +1240,7 @@ local EDGE_RANK = 1.0
 local function edge_shift(env, run, en, zh)
   local word, rest = run:sub(en.i, en.j), run:sub(zh.i, zh.j)
   local entry = word:match("^%l+$") and english(word)
-  if not entry or not env.tr then return 0 end
+  if not entry or not env.edge_on then return 0 end
   local syls, used = head_syllables(rest)
   if #syls == 0 then return 0 end
   local n = math.min(#syls, EDGE_SYLLABLES)
@@ -1204,8 +1276,6 @@ local function plan_input(env, input, floor, en_ctx, final, num_ctx, glue)
     .. (num_ctx and "n" or "") .. (glue and ("g" .. glue .. "\t") or "") .. floor .. ":" .. input
   if env.cache_key == cache_key then return env.cache_plan end
   fresh_memos(input)
-  -- (Weights change with what was committed: none are kept across inputs.)
-  if #input <= 1 and env.lm_n > 0 then env.lm, env.lm_n = {}, 0 end
   local spans = {}
   -- Shortcut abbreviations (ㄉㄓ) are runs of lone initials by design; leave
   -- them to the stock segmentation so asus_shortcuts.lua can match them.
@@ -1369,27 +1439,25 @@ local function guard_tripped(env, input)
 end
 
 function segmentor.init(env)
+  shared.retain(env)
   load_english()
   load_costs(env.engine.schema.config)
   env.raw_keys = load_raw_keys(env)
-  env.shortcuts = require("asus_shortcuts").load(rime_api.get_user_data_dir() .. "/shortcuts.txt")
+  env.shortcuts = shared.shortcuts(env.engine.context)
   env.debug = env.engine.schema.config:get_bool("asus_lang/debug") or false
   env.guard_input, env.guard_since, env.guard_count, env.guard_off = nil, 0, 0, false
   env.guard_key, env.guard_key_count = -1, 0
-  -- A translator of its own, for the language model (edge_shift).
   local config = env.engine.schema.config
   local on = config:get_bool("asus_lang/edge")
-  if on == nil or on then
-    local ok, tr = pcall(function()
-      return Component.Translator(env.engine, "", "script_translator@translator")
-    end)
-    env.tr = ok and tr or nil
-  end
-  env.lm, env.lm_n = {}, 0
+  env.edge_on = (on == nil) or on
   EDGE_MARGIN = tonumber(config:get_string("asus_lang/edge_margin") or "") or EDGE_MARGIN
   EDGE_RANK = tonumber(config:get_string("asus_lang/edge_rank") or "") or EDGE_RANK
   EDGE_SYLLABLES = tonumber(config:get_string("asus_lang/edge_syllables") or "") or EDGE_SYLLABLES
   TYPO_MEMO_MAX = tonumber(config:get_string("asus_lang/typo_memo_max") or "") or TYPO_MEMO_DEFAULT
+end
+
+function segmentor.fini(env)
+  shared.release(env)
 end
 
 function segmentor.func(segmentation, env)
@@ -1397,6 +1465,27 @@ function segmentor.func(segmentation, env)
   if type(input) == "function" then input = segmentation:input() end
   local start = segmentation:get_current_start_position()
   local ctx = env.engine.context
+  -- Fast path for asus_edit.lua lock_to()/select_fixed(): emit a single
+  -- segment tagged only "asus_edit_fix" (no "abc") so script_translator does
+  -- not run on intermediate locking / input-reset steps.
+  local edit_fix = ctx:get_property("asus_edit_fix") or ""
+  if edit_fix ~= "" then
+    local fs, fe = edit_fix:match("^(%d+)\31(%d+)\31")
+    fs, fe = tonumber(fs), tonumber(fe)
+    if fs and fe and start < #input then
+      if not segmentation:empty() then
+        local last = segmentation:back()
+        if not is_fixed(last) and last.start == start and last._end > last.start then
+          segmentation:pop_back()
+          if not segmentation:empty() then segmentation:forward() end
+        end
+      end
+      local seg = Segment(start, #input)
+      seg.tags = Set({ "asus_edit_fix" })
+      segmentation:add_segment(seg)
+      return false
+    end
+  end
   local en_ctx = ctx:get_property("asus_en_ctx") == "1"
   set_previous(ctx)
   if env.guard_off and env.guard_input == input then return true end  -- see guard_tripped
@@ -1649,12 +1738,34 @@ end
 
 -- Space after typed, shown as an English word: is it rather the first-tone
 -- key of a syllable typed one slip off (gui␣ for ㄕㄨㄛ, ril␣ for ㄐㄧㄠ)? Yes
--- when reading it as such a syllable costs less than reading it as English.
+-- when reading it as such a syllable costs less than reading it as English,
+-- without hijacking real common English words (from, well, run, app, its...)
+-- or autocorrectable English misspellings (teh, adn, thsi, jsut, dont, im).
 local function space_is_tone(typed, after_other, en_ctx)
   if en_ctx or #typed + 1 > MAX_SYLLABLE or not typed:match("^%l+$") then return false end
   load_english()
   local tok = typed .. " "
-  if not (zy.toned[tok] or has_typo_fix(tok)) then return false end
+  local exact_zh = zy.toned[tok] == true
+  if not exact_zh and not has_typo_fix(tok) then return false end
+  if not exact_zh then
+    -- Two-letter strings (im, to, on...) trivially match 1-key syllables on drop.
+    if #typed <= 2 then return false end
+    -- Contractions and English autocorrect targets (dont, teh, adn, thsi, jsut)
+    -- stay English so Space corrects them instead of turning them into Chinese.
+    if CONTRACTION_OF[typed] or autocorrect(typed, true) then return false end
+    -- Real lowercase English words in common use (from, form, were, well, run,
+    -- app, yeah, repo, cuda...) stay English; rare/unknown tokens (ril) and
+    -- uppercase-canonical acronyms typed lowercase (gui -> GUI) after Chinese
+    -- can still be recovered as first-tone Zhuyin typos (test_stage10).
+    local entry = english(typed)
+    if entry and entry.word:match("^%l") and entry.rank <= 50000 then
+      return false
+    end
+    -- Standalone unknown/slang word at start of input (no preceding Chinese):
+    -- only treat as typo syllable if it has a valid neighbor substitution, not
+    -- an arbitrary letter drop/insertion.
+    if not after_other and entry and entry.rank <= 50000 then return false end
+  end
   local cost = en_cost(typed, false, true)
   if not cost then
     local p = english_prefix(typed)
@@ -1679,8 +1790,12 @@ local function finalize(ctx, punct)
   local tail = input:match("([^ 6347]*)$")
   if tail == "" or (#tail >= #input and not punct) or not tail:match("^[125890]+$") then return end
   ctx:set_property("asus_final", input)
-  ctx.input = input:sub(1, #input - 1)
-  ctx.input = input
+  learn.hold(true, ctx)
+  pcall(function()
+    ctx.input = input:sub(1, #input - 1)
+    ctx.input = input
+  end)
+  learn.hold(false, ctx)
 end
 
 local function complete_english(typed)
@@ -1756,7 +1871,8 @@ local function some_syllables(keys, n, from_end)
     while e >= 1 and #out < n do
       local found
       for len = math.min(MAX_SYLLABLE, e), 1, -1 do
-        if zy.toned[keys:sub(e - len + 1, e)] then found = len; break end
+        local s = keys:sub(e - len + 1, e)
+        if zy.toned[s] or (zy.word_toned and zy.word_toned[s]) then found = len; break end
       end
       if not found then break end
       table.insert(out, 1, keys:sub(e - found + 1, e))
@@ -1767,7 +1883,8 @@ local function some_syllables(keys, n, from_end)
     while pos <= #keys and #out < n do
       local found
       for len = math.min(MAX_SYLLABLE, #keys - pos + 1), 1, -1 do
-        if zy.toned[keys:sub(pos, pos + len - 1)] then found = len; break end
+        local s = keys:sub(pos, pos + len - 1)
+        if zy.toned[s] or (zy.word_toned and zy.word_toned[s]) then found = len; break end
       end
       if not found then break end
       out[#out + 1] = keys:sub(pos, pos + found - 1)
@@ -1795,23 +1912,7 @@ local function chinese_at(ctx, pos, before)
 end
 
 local function convert(env, keys)
-  local hit = env.conv[keys]
-  if hit ~= nil then return hit or nil end
-  local text = false
-  local seg = Segment(0, #keys)
-  seg.tags = Set({ "abc" })
-  local t = env.tr:query(keys, seg)
-  if t then
-    for c in t:iter() do
-      if c._end == #keys then text = c.text end
-      break
-    end
-  end
-  if text and env.tw then text = env.tw:convert(text) end  -- Taiwan forms, as the simplifier gives
-  if env.conv_n >= CACHE_MAX then env.conv, env.conv_n = {}, 0 end
-  env.conv[keys] = text
-  env.conv_n = env.conv_n + 1
-  return text or nil
+  return shared.convert(env.engine, keys)
 end
 
 -- cand's text with the character next to a number chosen again (see
@@ -1838,12 +1939,15 @@ local function with_number_context(env, ctx, cand, keys)
         if learned ~= cs[1] then cs[1], changed = learned, true end
       elseif word then
         local pick
-        if env.tr then
-          local tail = prev and some_syllables(prev, CONTEXT_SYLLABLES, true) or {}
-          local num, n = numeral(ctx.input:sub(before.start + 1, before._end), left == "第")
-          local text = convert(env, table.concat(tail) .. num .. keys)
-          -- one character per finished syllable in front
-          if text and utf8.len(text) == #tail + n + #cs then pick = chars(text)[#tail + n + 1] end
+        local tail = prev and some_syllables(prev, CONTEXT_SYLLABLES, true) or {}
+        local num, n = numeral(ctx.input:sub(before.start + 1, before._end), left == "第")
+        -- Only query a short finished window after the number (avoids cache
+        -- misses and full-sentence re-queries on trailing unfinished keys).
+        local after_syls = some_syllables(keys, CONTEXT_SYLLABLES + 1, false)
+        local after_keys = table.concat(after_syls)
+        local text = after_keys ~= "" and convert(env, table.concat(tail) .. num .. after_keys) or nil
+        if text and utf8.len(text) == #tail + n + #after_syls then
+          pick = chars(text)[#tail + n + 1]
         end
         local at_home = word .. (MEASURE_ALSO[first[1]] or "")
         if not (pick and at_home:find(pick, 1, true)) then
@@ -1887,7 +1991,7 @@ end
 -- likeliest digit key read as a digit) is only offered second. nil when no
 -- key of the segment can be read both ways.
 local function number_reading(env, ctx, cand, keys)
-  if not env.tr or not env.num_lm then return nil end
+  if not env.num_lm then return nil end
   local syl, used = head_syllables(keys)
   if #syl == 0 then return nil end
   local prev_num = number_at(ctx.composition, cand.start, true)
@@ -1899,45 +2003,54 @@ local function number_reading(env, ctx, cand, keys)
     if c:match("%d") and zy.toned[rest] and not turned[q - 1] then
       -- the number in front, when this is the first syllable after one
       local number = (q == 1 and prev_num) and ctx.input:sub(prev_num.start + 1, prev_num._end) or ""
-      local left = {}
-      if q > 1 then
-        for k = math.max(1, q - 2), q - 1 do left[#left + 1] = syl[k] end
-      elseif number ~= "" then
-        local before = chinese_at(ctx, prev_num.start, true)
-        left = before and some_syllables(before, CONTEXT_SYLLABLES, true) or {}
-      end
-      local ordinal = left[#left] == DI
-      local l, r = table.concat(left), table.concat(syl, "", q + 1, math.min(#syl, q + 2))
-      -- A number that grows is read as the same numeral both times, so that
-      -- the two readings have as many syllables (一段 / 一萬).
-      local n_is = number ~= "" and numeral(number, ordinal) or ""
-      local n_num = number ~= "" and n_is or numeral(c, ordinal)
-      local as_is = lm_weight(env, l .. n_is .. sy .. r)
-      local as_num = lm_weight(env, l .. n_num .. rest .. r)
+      -- Check need BEFORE calling lm_weight: NUM_NEW is math.huge by default,
+      -- so common digit-initial syllables (不/的/到/但/打/這/電/點) skip both
+      -- octagram queries completely.
       local need = (number ~= "") and NUM_LONGER or MEASURE[rest] and NUM_NEW_MEASURE or NUM_NEW
-      -- At the very start there is nothing on the left to go by, and 兩位...
-      -- is a common way to begin (a personal word starting with 對 became
-      -- 2位 at a gain of 8).
-      if number == "" and #left == 0 and cand.start == 0 then need = math.max(need, NUM_NEW_START) end
-      -- ...and never right before another number (賺25萬 is not 5萬25萬).
-      local before_number = q == #syl and used == #keys and number_at(ctx.composition, cand._end, false)
-      if env.debug and as_is and as_num then
-        log.info(string.format("asus_lang digit %s|%s gain=%.2f %s keys=%s", number, sy, as_num - as_is,
-          number ~= "" and "longer" or MEASURE[rest] and "measure" or "new", keys))
-      end
-      local choice = (q == cq) and learn.number_choice(ckey) or nil
-      if as_num and as_is and not before_number and need < math.huge then
-        if choice == "1" or (choice ~= "0" and as_num > as_is + need) then
-          turned[q], any = true, true
-        elseif not alt_gain or as_num - as_is > alt_gain then
-          alt, alt_gain = q, as_num - as_is
+      if need < math.huge then
+        local left = {}
+        if q > 1 then
+          for k = math.max(1, q - 2), q - 1 do left[#left + 1] = syl[k] end
+        elseif number ~= "" then
+          local before = chinese_at(ctx, prev_num.start, true)
+          left = before and some_syllables(before, CONTEXT_SYLLABLES, true) or {}
+        end
+        local ordinal = left[#left] == DI
+        local l, r = table.concat(left), table.concat(syl, "", q + 1, math.min(#syl, q + 2))
+        -- At the very start there is nothing on the left to go by, and 兩位...
+        -- is a common way to begin (a personal word starting with 對 became
+        -- 2位 at a gain of 8).
+        if number == "" and #left == 0 and cand.start == 0 then need = math.max(need, NUM_NEW_START) end
+        -- ...and never right before another number (賺25萬 is not 5萬25萬).
+        local before_number = q == #syl and used == #keys and number_at(ctx.composition, cand._end, false)
+        if not before_number then
+          -- A number that grows is read as the same numeral both times, so that
+          -- the two readings have as many syllables (一段 / 一萬).
+          local n_is = number ~= "" and numeral(number, ordinal) or ""
+          local n_num = number ~= "" and n_is or numeral(c, ordinal)
+          local as_is = lm_weight(env, l .. n_is .. sy .. r)
+          local as_num = lm_weight(env, l .. n_num .. rest .. r)
+          if env.debug and as_is and as_num then
+            log.info(string.format("asus_lang digit %s|%s gain=%.2f %s keys=%s", number, sy, as_num - as_is,
+              number ~= "" and "longer" or MEASURE[rest] and "measure" or "new", keys))
+          end
+          local choice = (q == cq) and learn.number_choice(ckey) or nil
+          if as_num and as_is then
+            if choice == "1" or (choice ~= "0" and as_num > as_is + need) then
+              turned[q], any = true, true
+            elseif not alt_gain or as_num - as_is > alt_gain then
+              alt, alt_gain = q, as_num - as_is
+            end
+          end
         end
       end
     end
   end
   local first = any
   if not any then
-    if not alt then return nil end
+    -- In compact mode asus_compact discards candidate #2 anyway, so skip the
+    -- expensive full-sentence convert() until the candidate list is expanded.
+    if not alt or not ctx:get_option("_asus_expanded") then return nil end
     turned[alt] = true
   end
   -- Convert with the digits as numerals, then put the digits back.
@@ -1971,13 +2084,7 @@ local context = {}
 local numbers = {}
 
 function context.init(env)
-  local ok, tr = pcall(function()
-    return Component.Translator(env.engine, "", "script_translator@translator")
-  end)
-  env.tr = ok and tr or nil
-  env.conv, env.conv_n = {}, 0
-  local ok_tw, tw = pcall(Opencc, "t2tw.json")
-  env.tw = ok_tw and tw or nil
+  shared.retain(env)
   env.raw_keys = load_raw_keys(env)
   local config = env.engine.schema.config
   local on = config:get_bool("asus_lang/number_context")
@@ -1988,19 +2095,18 @@ function context.init(env)
   NUM_NEW_MEASURE = tonumber(config:get_string("asus_lang/num_new_measure") or "") or NUM_NEW_MEASURE
   NUM_LONGER = tonumber(config:get_string("asus_lang/num_longer") or "") or NUM_LONGER
   env.debug = config:get_bool("asus_lang/debug") or false
-  env.lm, env.lm_n = {}, 0
-  -- Commits change Rime's user dictionary: convert afresh.
-  env.conn = env.engine.context.commit_notifier:connect(function()
-    env.conv, env.conv_n, env.lm, env.lm_n = {}, 0, {}, 0
-  end)
 end
 
 function context.fini(env)
-  if env.conn then env.conn:disconnect() end
+  shared.release(env)
 end
 
 function context.func(input, env)
   local ctx = env.engine.context
+  if not env.enabled or (ctx:get_property("asus_edit") or "") ~= "" then
+    for cand in input:iter() do yield(cand) end
+    return
+  end
   local first = true
   for cand in input:iter() do
     if first then
@@ -2008,7 +2114,7 @@ function context.func(input, env)
       local better
       -- ("simplified": after OpenCC changed a character to its Taiwan form.
       -- A number reading from the filter below is left as it is.)
-      if env.enabled and cand.comment ~= NUMBER_MARK
+      if cand.comment ~= NUMBER_MARK
           and (cand.type == "sentence" or cand.type == "phrase" or cand.type == "user_phrase"
                or cand.type == "simplified") then
         better = with_number_context(env, ctx, cand, ctx.input:sub(cand.start + 1, cand._end))
@@ -2054,13 +2160,17 @@ end
 
 function numbers.func(input, env)
   local ctx = env.engine.context
+  if not env.enabled or ((ctx:get_property("asus_edit") or "") ~= "" and not ctx:get_option("_asus_expanded")) then
+    for cand in input:iter() do yield(cand) end
+    return
+  end
   local first = true
   for cand in input:iter() do
     if first then
       first = false
       local reading, goes_first
-      if env.enabled and (cand.type == "sentence" or cand.type == "phrase" or cand.type == "user_phrase"
-                          or cand.type == "simplified") then
+      if (cand.type == "sentence" or cand.type == "phrase" or cand.type == "user_phrase"
+          or cand.type == "simplified") then
         reading, goes_first = number_reading(env, ctx, cand, ctx.input:sub(cand.start + 1, cand._end))
       end
       -- The other reading is always there, second: pick it once and it is
@@ -2149,7 +2259,13 @@ local function steady_text(env, ctx, cand)
     if not shown and #head > 0 then
       local _, num_tones = head:gsub("[ 6347]", "")
       if num_tones > 0 and cand.text then
-        local stop = utf8.offset(cand.text, num_tones + 1)
+        -- A digit key read as a numeral (5萬: 1 tone key, 2 characters) has
+        -- one extra character per digit before the unfinished tail.
+        local extra = 0
+        if cand.comment == NUMBER_MARK then
+          _, extra = cand.text:gsub("%d", "")
+        end
+        local stop = utf8.offset(cand.text, num_tones + extra + 1)
         shown = stop and cand.text:sub(1, stop - 1) or cand.text
         if env.seen[head_key] == nil then env.seen_n = env.seen_n + 1 end
         env.seen[head_key] = shown

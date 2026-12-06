@@ -81,10 +81,12 @@ local function rewrite(cand, syl, prefer)
         local typed = table.concat(syl, "", i, i + len - 1)
         if y and keys:gsub("_", " ") == typed and (asked or not learn.chosen(typed, x)) then
           local ys = chars(y)
-          for j = 1, len do cs[i + j - 1] = ys[j] end
-          changed, hit = true, true
-          i = i + len
-          break
+          if #ys == len then
+            for j = 1, len do cs[i + j - 1] = ys[j] end
+            changed, hit = true, true
+            i = i + len
+            break
+          end
         end
       end
       ::next::

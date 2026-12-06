@@ -23,12 +23,12 @@
 -- asus_typo/enabled: false turns it off.
 
 local zy = require("asus_zhuyin_data")
+local shared = require("asus_shared")
 local NUMBER_MARK = "數字"  -- asus_lang.lua (which requires this module, so not the other way round)
 
 local ROWS = { "1234567890-", "qwertyuiop", "asdfghjkl;", "zxcvbnm,./" }
 local TONE = { [" "] = true, ["6"] = true, ["3"] = true, ["4"] = true, ["7"] = true }
 local WINDOW = 2          -- syllables on each side of the one being checked
-local MAX_CACHE = 4000
 
 -- Keys next to each key (same or adjacent row, at most one column away),
 -- never a tone key.
@@ -105,6 +105,49 @@ local function variants(tok)
   return out
 end
 
+-- Two-syllable splits by inserting a missing tone key inside an invalid
+-- token (tz04 -> t z04 吃飯, vmul4 -> vm ul4 需要, ga83 -> g4a83 式碼,
+-- u2u03 -> u 2u03 一點, tjap6 -> tj ap6 出門). Only non-empty prefix a and
+-- valid toned suffix b.
+local function tone_splits(tok)
+  local n = #tok
+  if n < 4 or not TONE[tok:sub(-1)] then return {} end
+  local out, seen = {}, {}
+  for p = 1, n - 2 do
+    local a, b = tok:sub(1, p), tok:sub(p + 1)
+    if (zy.toned[b] or (zy.word_toned and zy.word_toned[b])) then
+      for _, t in ipairs(TONES) do
+        local s1 = a .. t
+        if zy.toned[s1] then
+          local v = s1 .. b
+          if not seen[v] then seen[v] = true; out[#out + 1] = v end
+        end
+      end
+    end
+  end
+  return out
+end
+
+-- True if dropping byte p of tok removes a key adjacent on the keyboard to
+-- its left or right neighbour (classic stray-key press, e.g. erup -> rup).
+local function is_adj_drop(tok, p)
+  local k = tok:sub(p, p)
+  local near = NEAR[k]
+  if not near then return false end
+  local prev = (p > 1) and tok:sub(p - 1, p - 1) or nil
+  local nxt = (p < #tok) and tok:sub(p + 1, p + 1) or nil
+  for _, nb in ipairs(near) do
+    if nb == prev or nb == nxt then return true end
+  end
+  return false
+end
+
+-- Does tok have ANY single-slip fix (1-syllable variant or 2-syllable tone split)?
+local function has_fix(tok)
+  if #variants(tok) > 0 then return true end
+  return #tone_splits(tok) > 0
+end
+
 -- Other syllables a correctly spelt syllable may have been meant as:
 -- { v = keys, kind = "sub" (a neighbouring key) | "ins" (a key not pressed) }.
 local silent_memo = {}
@@ -140,7 +183,7 @@ local function init(env)
   -- more of 100 dev sentences, and one correct held-out sentence wrongly.)
   env.ins_margin = tonumber(config:get_string("asus_typo/ins_margin") or "") or 30.0
   -- The first syllable has no left context (as the last has no right one).
-  env.start_margin = tonumber(config:get_string("asus_typo/start_margin") or "") or 30.0
+  env.start_margin = tonumber(config:get_string("asus_typo/start_margin") or "") or 20.0
   -- A correction that joins words (the language model makes fewer words of
   -- the window: 我|機|天 -> 我|今天) is the mark of a real slip; among the
   -- wrong corrections of correct dev sentences none that did gained over 14.
@@ -150,52 +193,20 @@ local function init(env)
   env.end_margin = tonumber(config:get_string("asus_typo/end_margin") or "") or 18.0
   env.debug = config:get_bool("asus_typo/debug") or false
   env.min_window = tonumber(config:get_string("asus_typo/min_window") or "") or 3
-  if env.enabled then
-    local ok, tr = pcall(function()
-      return Component.Translator(env.engine, "", "script_translator@translator")
-    end)
-    env.tr = ok and tr or nil
-  end
-  env.cache, env.words, env.cached = {}, {}, 0
-  local ok_tw, tw = pcall(Opencc, "t2tw.json")
-  env.tw = ok_tw and tw or nil
-  -- Commits change Rime's user dictionary (and so the weights): start over.
-  env.conn = env.engine.context.commit_notifier:connect(function()
-    env.cache, env.words, env.cached = {}, {}, 0
-  end)
+  env.last_seg_gen = -1
+  env.last_seg_key = nil
+  env.last_seg_val = nil
+  shared.retain(env)
 end
 
 local function fini(env)
-  if env.conn then env.conn:disconnect() end
+  shared.release(env)
 end
 
 -- Log weight of the best conversion of keys (nil if nothing covers them),
 -- and the number of words the language model made of it (1 for a phrase).
 local function weight(env, keys)
-  local w = env.cache[keys]
-  if w ~= nil then return w or nil, env.words[keys] end
-  w = false
-  local n = 1
-  local seg = Segment(0, #keys)
-  seg.tags = Set({ "abc" })
-  local t = env.tr:query(keys, seg)
-  if t then
-    for c in t:iter() do
-      if c._end == #keys then
-        local g = c:get_genuine()
-        local ok, ph = pcall(function() return g:to_phrase() end)
-        if ok and ph then w = ph.weight end
-        local ok2, sen = pcall(function() return g:to_sentence() end)
-        if ok2 and sen then n = #sen.entrys end
-      end
-      break
-    end
-  end
-  if env.cached >= MAX_CACHE then env.cache, env.words, env.cached = {}, {}, 0 end
-  env.cache[keys] = w
-  env.words[keys] = n
-  env.cached = env.cached + 1
-  return w or nil, n
+  return shared.weight(env.engine, keys)
 end
 
 -- Did the user pick any of the shown text in syllables lo..hi before (a name
@@ -217,13 +228,26 @@ end
 local function correct_syllable(env, syl, i, cs)
   local lo, hi = math.max(1, i - WINDOW), math.min(#syl, i + WINDOW)
   if hi - lo + 1 < env.min_window then return nil end  -- too little context
-  if picked_nearby(syl, cs, lo, hi) then return nil end
   local before = table.concat(syl, "", lo, i - 1)
   local after = table.concat(syl, "", i + 1, hi)
-  local base, base_n = weight(env, before .. syl[i] .. after)
-  if not base then return nil end
   local s = syl[i]
   local place = (hi - i < WINDOW) and env.end_margin or (i == 1) and env.start_margin or env.margin
+  local ctx = env.engine.context
+  local wkey
+  if not env.debug then
+    wkey = before .. "\t" .. s .. "\t" .. after .. "\t" .. place .. "\t" .. env.ins_margin .. "\t" .. env.merge_margin
+    local hit = shared.typo_get(ctx, wkey)
+    if hit ~= nil then
+      if hit == false then return nil end
+      if picked_nearby(syl, cs, lo, hi) then return nil end
+      return hit[1], hit[2], hit[3]
+    end
+  end
+  local base, base_n = weight(env, before .. s .. after)
+  if not base then
+    if wkey then shared.typo_put(ctx, wkey, false) end
+    return nil
+  end
   local margins = { sub = place, ins = place + env.ins_margin - env.margin }
   -- The best-scoring variant among those that clear their margin.
   local best, best_over, best_w, best_kind
@@ -248,7 +272,15 @@ local function correct_syllable(env, syl, i, cs)
       end
     end
   end
-  return best, best_w and (best_w - base), best and best_kind
+  if not best then
+    if wkey then shared.typo_put(ctx, wkey, false) end
+    return nil
+  end
+  local gain = best_w - base
+  if wkey then shared.typo_put(ctx, wkey, { best, gain, best_kind }) end
+  -- Only check LevelDB picked_nearby() when a variant actually clears the margin.
+  if picked_nearby(syl, cs, lo, hi) then return nil end
+  return best, gain, best_kind
 end
 
 -- Corrected keys for a segment whose conversion is `text`, or nil.
@@ -343,16 +375,56 @@ local function repaired(env, ctx, a, b)
       local stop = (#moved > 0) and nj or j  -- last key that is replaced
       local tail = keys:sub(j + 1, stop)
       local before, after = around(keys, i, stop)
-      local best, best_w
+      local best, best_w, best_adj
+      -- Identify variants that drop a key adjacent to its neighbour (stray key)
+      -- vs non-adjacent drops (often an omitted tone merging two syllables: tz04).
+      local adj_drop_v = {}
+      local ntok = #tok
+      for p = 1, ntok do
+        local k = tok:sub(p, p)
+        if not TONE[k] and is_adj_drop(tok, p) then
+          adj_drop_v[tok:sub(1, p - 1) .. tok:sub(p + 1)] = true
+        end
+      end
+      local non_adj_drop_v = {}
+      for p = 1, ntok do
+        local k = tok:sub(p, p)
+        if not TONE[k] and not is_adj_drop(tok, p) then
+          local dv = tok:sub(1, p - 1) .. tok:sub(p + 1)
+          if not adj_drop_v[dv] then non_adj_drop_v[dv] = true end
+        end
+      end
       for _, v in ipairs(list) do
         local w = weight(env, before .. v .. tail .. after)
-        if w and (not best_w or w > best_w) then best, best_w = v .. tail, w end
+        if w then
+          -- A non-adjacent drop discards an intentional key (e.g. t in tz04);
+          -- penalize slightly against a full-key split below.
+          local score = w - (non_adj_drop_v[v] and 3.0 or 0)
+          if not best_w or score > best_w then
+            best, best_w, best_adj = v .. tail, score, (not non_adj_drop_v[v])
+          end
+        end
       end
       for _, v in ipairs(moved) do
         local w = weight(env, before .. v .. after)
-        if w and (not best_w or w > best_w) then best, best_w = v, w end
+        if w and (not best_w or w > best_w) then best, best_w, best_adj = v, w, true end
       end
-      best = best or (list[1] and list[1] .. tail)  -- nothing converts around it: any syllable
+      -- Omitted tone key merging two syllables (tz04 -> t z04, vmul4 -> vm ul4):
+      -- only try 2-syllable splits when no adjacent-key sub/swap/drop already
+      -- explained the token (keeps dev_stray fast and accurate). A 2-syllable
+      -- split pays one extra syllable of LM log-prob (~8-10), so compensate +8.0.
+      local splits
+      if not best_adj then
+        splits = tone_splits(tok)
+        for _, v in ipairs(splits) do
+          local w = weight(env, before .. v .. tail .. after)
+          if w then
+            local score = w + 8.0
+            if not best_w or score > best_w then best, best_w = v .. tail, score end
+          end
+        end
+      end
+      best = best or (list[1] and list[1] .. tail) or (splits and splits[1] and splits[1] .. tail)
       -- A syllable and then a digit key, and the syllable alone reads best:
       -- the digit was a number (是9), it stays as typed after the syllable.
       if best and tok:match("%d$") and best == tok:sub(1, -2) .. tail then
@@ -371,7 +443,7 @@ end
 
 local function func(input, env)
   local ctx = env.engine.context
-  if not env.enabled or not env.tr or (ctx:get_property("asus_edit") or "") ~= "" then
+  if not env.enabled or (ctx:get_property("asus_edit") or "") ~= "" then
     for cand in input:iter() do yield(cand) end
     return
   end
@@ -385,24 +457,25 @@ local function func(input, env)
       -- 為 裡 著 麵... in it.)
       -- (Not a candidate in which asus_lang.lua read digit keys as digits:
       -- 2萬元 is not 段元 with a slip in it.)
-      local fixed = (cand.type == "sentence" or cand.type == "phrase" or cand.type == "user_phrase"
-                     or cand.type == "simplified")
+      local eligible = (cand.type == "sentence" or cand.type == "phrase" or cand.type == "user_phrase"
+                        or cand.type == "simplified")
           and cand.comment ~= NUMBER_MARK
-          and corrected(env, keys, cand.text)
       local text
-      if fixed then
-        local seg = Segment(0, #fixed)
-        seg.tags = Set({ "abc" })
-        local t = env.tr:query(fixed, seg)
-        if t then
-          for c in t:iter() do
-            if c._end == #fixed then text = c.text end
-            break
+      if eligible then
+        local st = shared.session(ctx)
+        local gen = st and st.commit_gen or 0
+        local seg_key = keys .. "\t" .. cand.text
+        if not env.debug and env.last_seg_gen == gen and env.last_seg_key == seg_key then
+          text = env.last_seg_val or nil
+        else
+          local fixed = corrected(env, keys, cand.text)
+          if fixed then
+            text = shared.convert(env.engine, fixed, ctx:get_option("zh_hant_tw") == true)
           end
+          env.last_seg_gen = gen
+          env.last_seg_key = seg_key
+          env.last_seg_val = text or false
         end
-        -- The text comes straight from the translator: Taiwan forms as
-        -- the simplifier would have given it.
-        if text and env.tw and ctx:get_option("zh_hant_tw") then text = env.tw:convert(text) end
       end
       if text and text ~= cand.text then
         yield(Candidate("typo", cand.start, cand._end, text, "更正"))
@@ -424,14 +497,16 @@ end
 translator.fini = fini
 
 function translator.func(input, seg, env)
-  if not env.enabled or not env.tr or not seg:has_tag("asus_fix") then return end
+  if not env.enabled or not seg:has_tag("asus_fix") then return end
   local ctx = env.engine.context
   local fixed, digit = repaired(env, ctx, seg.start, seg._end)
   if not fixed then return end
+  local tr = shared.translator(env.engine)
+  if not tr then return end
   digit = digit or ""
   local s = Segment(0, #fixed)
   s.tags = Set({ "abc" })
-  local t = env.tr:query(fixed, s)
+  local t = tr:query(fixed, s)
   if not t then return end
   local n = 0
   for c in t:iter() do
@@ -446,4 +521,4 @@ function translator.func(input, seg, env)
 end
 
 return { filter = { init = init, func = func, fini = fini }, translator = translator,
-         variants = variants }
+         variants = variants, has_fix = has_fix }

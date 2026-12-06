@@ -156,6 +156,7 @@ local function func(key, env)
   if key:shift() and not key:ctrl() and not key:alt()
       and code >= 0x41 and code <= 0x5a then  -- A-Z
     if ctx.input:sub(1, 1) ~= "`" then
+      if ctx:get_option(EXPANDED) then set_expanded(ctx, false) end
       ctx:push_input(string.char(code))
       return kAccepted
     end
@@ -193,7 +194,8 @@ local function func(key, env)
     if not (seg and (seg:has_tag("asus_en") or seg:has_tag("asus_stray"))) then
       local input = ctx.input
       for len = math.min(MAX_SYLLABLE, #input), 2, -1 do
-        if zy.toned[input:sub(-len)] then
+        local tail = input:sub(-len)
+        if zy.toned[tail] or (zy.word_toned and zy.word_toned[tail]) then
           ctx:pop_input(len)
           return kAccepted
         end
@@ -275,10 +277,12 @@ local function func(key, env)
 
   if key.modifier == 0 and code >= 0x31 and code <= 0x39 then  -- 1-9
     local seg = ctx.composition:back()
-    local page_size = env.engine.schema.page_size
-    local page_start = seg.selected_index - seg.selected_index % page_size
-    local index = page_start + (code - 0x31)
-    if seg.menu:prepare(index + 1) > index then pick(ctx, index) end
+    if seg and seg.menu then
+      local page_size = env.engine.schema.page_size
+      local page_start = seg.selected_index - seg.selected_index % page_size
+      local index = page_start + (code - 0x31)
+      if seg.menu:prepare(index + 1) > index then pick(ctx, index) end
+    end
     return kAccepted  -- never insert the digit as Zhuyin while expanded
   end
   if key.modifier == 0 and (code == XK_Left or code == XK_Right
@@ -287,7 +291,8 @@ local function func(key, env)
     return kAccepted
   end
   if key.modifier == 0 and (code == XK_Up or code == XK_Down) then
-    list.highlight(ctx, ctx.composition:back().selected_index + (code == XK_Down and 1 or -1))
+    local seg = ctx.composition:back()
+    if seg then list.highlight(ctx, seg.selected_index + (code == XK_Down and 1 or -1)) end
     return kAccepted
   end
   if (code == XK_space or code == XK_Return or code == XK_KP_Enter) and key.modifier == 0 then
@@ -295,7 +300,8 @@ local function func(key, env)
     -- _auto_commit can commit a completed input. Enter picks the highlighted
     -- candidate like Space (librime's default would commit the first one);
     -- it does not commit what is left: that could not be changed any more.
-    pick(ctx, ctx.composition:back().selected_index)
+    local seg = ctx.composition:back()
+    if seg then pick(ctx, seg.selected_index) end
     return kAccepted
   end
   if code == XK_Escape then
