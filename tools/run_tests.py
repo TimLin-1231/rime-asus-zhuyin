@@ -123,7 +123,8 @@ def ascii_dir(preferred: Path, fallback_name: str) -> Path:
 CHECK_RE = re.compile(r"^\s*\[?\s*(PASS|FAIL|OK|ERROR|SKIP)\b", re.I)
 SUMMARY_RE = re.compile(r"(\d+)\s*/\s*(\d+)\s+(?:checks\s+)?passed", re.I)
 FAIL_RE = re.compile(r"^\s*\[?\s*FAIL\b", re.I)
-ERROR_LINE = re.compile(r"^[EF]\d{8} ")
+# glog (librime <= 1.17) or 1.18+ ERROR/FATAL line; as in rime_harness.py.
+ERROR_LINE = re.compile(r"^(?:[EF]\d{8} |\[\d{4}-\d\d-\d\d [\d:.]+\] \[[^\]]*\] \[(?:error|critical)\] )")
 
 
 def log_errors(tmp: Path) -> list[str]:
@@ -277,15 +278,17 @@ def main() -> int:
         sys.path.insert(0, str(ROOT / "tools"))
         import rime_harness  # noqa: E402  (no librime is loaded by the import)
         rime_root = str(rime_harness.weasel_root())
-        dll_sha = hashlib.sha256((Path(rime_root) / "rime.dll").read_bytes()).hexdigest()[:16]
+        dll_path = rime_harness.rime_dll()  # $RIME_HARNESS_DLL, else the install's
+        dll_sha = hashlib.sha256(dll_path.read_bytes()).hexdigest()[:16]
+        dll_path = str(dll_path)
     except Exception as e:  # report it; the tests themselves will fail loudly
-        rime_root, dll_sha = f"unavailable: {e}", ""
+        rime_root, dll_path, dll_sha = f"unavailable: {e}", "", ""
     meta = {"run_id": run_id, "root": str(ROOT), "list_from": str(repo), "commit": commit, "dirty": dirty,
             "tree_hash": tree_hash(repo), "python": sys.executable, "python_version": platform.python_version(),
-            "rime_root": rime_root, "rime_dll_sha256": dll_sha, "modes": modes, "timeout_s": args.timeout,
-            "started_utc": utc, "untracked_not_run": untracked, "files": len(tests)}
+            "rime_root": rime_root, "rime_dll": dll_path, "rime_dll_sha256": dll_sha, "modes": modes,
+            "timeout_s": args.timeout, "started_utc": utc, "untracked_not_run": untracked, "files": len(tests)}
     print(f"run_tests: {len(tests)} file(s) x {len(modes)} mode(s), timeout {args.timeout:g} s each; "
-          f"commit {commit}{' (dirty)' if dirty else ''}; librime from {rime_root}")
+          f"commit {commit}{' (dirty)' if dirty else ''}; librime {dll_path or rime_root}")
     results: list[dict] = []
 
     def save(finished: bool) -> None:

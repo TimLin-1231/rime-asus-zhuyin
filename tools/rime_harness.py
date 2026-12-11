@@ -13,6 +13,11 @@ many there were; a log dir with errors nobody read with error_lines() is kept
 RIME_TEST_RAW_KEYS=1 (tools/run_tests.py --both) stages every project config
 with asus_lang/raw_keys: true, unless the test sets raw_keys itself.
 
+RIME_HARNESS_DLL=<path to a rime.dll> loads that librime instead of the
+installed one (to compare librime versions; keep the unpacked release outside
+D:\\Document, e.g. under D:\\.rime-harness). Shared data still comes from the
+installed IME.
+
 Example:
     python tools/rime_harness.py --keys "su3cl3"
     python tools/rime_harness.py --config stock --schema bopomofo_tw --keys "su3cl3"
@@ -70,7 +75,12 @@ KEY_TIMEOUT_EXIT = 124
 # sessions of a process into the FIRST session's dir, so error_lines() has to
 # read all of them.
 LOG_DIRS: list[Path] = []
-ERROR_LINE = re.compile(r"^[EF]\d{8} ")
+# An ERROR/FATAL line. glog (librime <= 1.17, DaoHui's 1.13.1):
+#   E20261211 02:28:10.643000 1234 file.cc:12] message
+# librime 1.18+ (spdlog; master since 2026-12-10 its own writer, same lines;
+# files <app>.<yyyymmdd[-hhmmss]>.<pid>.<SEVERITY>.log):
+#   [2026-12-11 02:28:10.643] [rime.name] [error] [file.cc:12] message
+ERROR_LINE = re.compile(r"^(?:[EF]\d{8} |\[\d{4}-\d\d-\d\d [\d:.]+\] \[[^\]]*\] \[(?:error|critical)\] )")
 # Written into a log dir whose error lines nobody has read with error_lines();
 # the next run of the same name then logs to <name>~2 (up to KEEP_UNREAD dirs).
 UNREAD_MARK = "UNREAD_ERRORS.txt"
@@ -264,6 +274,20 @@ def weasel_root() -> Path:
         tried.append(f"HKLM\\{sub} WeaselRoot {root} has no rime.dll")
     raise RuntimeError("rime_harness: no installed rime.dll found; install DaoHui (or Weasel). "
                        + "; ".join(tried))
+
+
+DLL_ENV = "RIME_HARNESS_DLL"
+
+
+def rime_dll(root: Path | None = None) -> Path:
+    """The rime.dll to load: $RIME_HARNESS_DLL if set, else the install's."""
+    alt = os.environ.get(DLL_ENV)
+    if alt:
+        p = Path(alt)
+        if not p.is_file():
+            raise RuntimeError(f"rime_harness: {DLL_ENV}={alt} is not a file")
+        return p
+    return (root or weasel_root()) / "rime.dll"
 
 
 # DaoHui's installer puts this project's own files on top of the stock Rime
@@ -588,7 +612,7 @@ class Rime:
         if shared_data is None:
             shared_data = stock_data_dir(root) if _under_harness(Path(user_dir)) else root / "data"
         self.shared_data = shared_data
-        self.dll = C.CDLL(str(root / "rime.dll"))
+        self.dll = C.CDLL(str(rime_dll(root)))
         self.dll.rime_get_api.restype = _P(RimeApi)
         self.api = self.dll.rime_get_api().contents
         log_dir = _fresh_log_dir(log_name)
@@ -739,7 +763,7 @@ def sync_user_data(user_dir: Path, log_name: str = "harness-sync") -> tuple[bool
     Returns (started, log dir)."""
     root = weasel_root()
     shared = stock_data_dir(root) if _under_harness(Path(user_dir)) else root / "data"
-    dll = C.CDLL(str(root / "rime.dll"))
+    dll = C.CDLL(str(rime_dll(root)))
     dll.rime_get_api.restype = _P(RimeApi)
     api = dll.rime_get_api().contents
     log_dir = _fresh_log_dir(log_name)

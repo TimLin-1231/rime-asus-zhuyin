@@ -10,7 +10,8 @@ One session with the shipped config (no custom patch):
   * after committing 機器, the next words are predicted (opencc/asus_next.json;
     asus_predict.lua offers SHOW = 3)
   * the librime log has no ERROR or FATAL line at all (glog: E or F, then the
-    date), not only none that mention Lua: a missing data file, a YAML error or
+    date; spdlog, librime 1.18+: [error] or [critical]), not only none that
+    mention Lua: a missing data file, a YAML error or
     a Lua component that raises on every key all log one. Each such line is
     printed.
 """
@@ -26,8 +27,9 @@ from rime_harness import open_rime  # noqa: E402
 from zhuyin import reading_keys  # noqa: E402
 
 RESULTS: list[tuple[str, bool, str]] = []
-# A glog line of severity ERROR or FATAL: the letter, then the date (E20261116 ...).
-LOG_ERROR = re.compile(r"[EF]\d{8} ")
+# A line of severity ERROR or FATAL: glog (E20261116 ...) or spdlog
+# (librime 1.18+: [2026-11-16 ...] [app] [error] ...).
+LOG_ERROR = re.compile(r"(?:[EF]\d{8} |\[\d{4}-\d\d-\d\d [\d:.]+\] \[[^\]]*\] \[(?:error|critical)\] )")
 
 
 def check(name: str, ok: bool, detail: str = "") -> None:

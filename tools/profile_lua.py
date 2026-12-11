@@ -248,7 +248,8 @@ def profile(cases: list[tuple[str, str]], name: str = "profile", *, sessions: in
     for label, xs in (("typing", typing), ("enter", enters)):
         if xs:
             result[label] = {"n": len(xs), "total_ms": sum(xs), "mean": statistics.mean(xs),
-                             "p50": pct(xs, 50), "p95": pct(xs, 95), "p99": pct(xs, 99), "max": max(xs)}
+                             "p50": pct(xs, 50), "p95": pct(xs, 95), "p99": pct(xs, 99), "max": max(xs),
+                             "over_ms": {str(ms): sum(x >= ms for x in xs) for ms in (10, 20, 50, 100)}}
     if not shim:
         return result
     if not dump.exists():
@@ -276,9 +277,10 @@ def report(result: dict) -> None:
     for label in ("typing", "enter"):
         r = result.get(label)
         if r:
-            gc = f", {r['gc_cycles_per_key']:.1f} full Lua collections/key" if "gc_cycles_per_key" in r else ""
+            gc = f", {r['gc_cycles_per_key']:.2f} Lua collection cycles/key" if "gc_cycles_per_key" in r else ""
+            over = ", ".join(f">={ms} ms: {n}" for ms, n in r.get("over_ms", {}).items())
             print(f"{label}: n={r['n']} mean={r['mean']:.2f} p50={r['p50']:.2f} p95={r['p95']:.2f} "
-                  f"p99={r['p99']:.2f} max={r['max']:.1f} ms{gc}")
+                  f"p99={r['p99']:.2f} max={r['max']:.1f} ms{gc}; keys {over}")
     for k, v in result.get("meta", {}).items():
         print(f"  {k}: {v}")
     for label, kb in result.get("heap_kb", {}).items():

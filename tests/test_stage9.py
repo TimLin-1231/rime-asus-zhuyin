@@ -45,7 +45,9 @@ def check(name: str, ok: bool, detail: str = "") -> None:
 
 # The one error line allowed where the bug is put back: the guard reporting itself
 # (asus_lang.lua guard_tripped).
-GUARD_LINE = re.compile(r"E\d{8} [^\]]*\] asus_lang\.lua: segmentation of \d+ keys "
+# (glog "E20261211 ... types.cc:12] ", or spdlog "[...] [app] [error] [types.cc:12] ")
+GUARD_LINE = re.compile(r"(?:E\d{8} [^\]]*\]|\[[^\]]*\] \[[^\]]*\] \[error\] \[[^\]]*\]) "
+                        r"asus_lang\.lua: segmentation of \d+ keys "
                         r"did not settle after \d+ rewinds \(\d+ for this key\); "
                         r"using the stock segmentation for this input$")
 # A child prints each ERROR/FATAL line of its librime logs (rime_harness.

@@ -323,7 +323,9 @@ def is_heldout(name: str) -> bool:
 HEALTH_TAG = "eval_health: "
 # A language model that does not load leaves these lines (W/E level); the
 # conversion then silently runs without it.
-GRAMMAR_FAIL = re.compile(r"^[WEF]\d{8} .*(failed to load grammar|error opening gram db)", re.I)
+# (glog "W20261211 ...", or spdlog "[...] [app] [warning] ..." in librime 1.18+)
+GRAMMAR_FAIL = re.compile(r"^(?:[WEF]\d{8} |\[[^\]]*\] \[[^\]]*\] \[(?:warning|error|critical)\] )"
+                          r".*(failed to load grammar|error opening gram db)", re.I)
 _BIG = 16 << 20
 
 
