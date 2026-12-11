@@ -9,7 +9,7 @@
   - Windows 的 librime-lua（librime 1.13.1）每銷毀一個 `LuaTranslation` 就做一次**完整** Lua 垃圾回收，要走過整個 Lua 堆積。每個 Lua 翻譯器每查一段就一次：6 個翻譯器＝每鍵 6 次、Enter 約 20 次。多 10 MB 的閒置 table，每鍵從 3.6 ms 變 63 ms。
   - 伺服器同時留著 15–143 個 session（rime 紀錄的 engine 數；12-07 22:36–22:40 Chrome 重連開了 114 個），全在同一個 Lua 堆積裡；12-06 那版又讓每個 session 各有一組 LM 快取。
   - 真的學習資料＋8 個 session：拿掉 6 個 Lua 翻譯器，打字 8.4 → 2.2 ms/鍵、Enter 17.4 → 1.0 ms。
-- 已改（`rime/`，還沒提交、還沒部署）：
+- 已改（`rime/`，提交在 `fix/userdb-junction` bee961a，還沒推送、還沒部署）：
   - `lua/asus_translate.lua`：6 個 Lua 翻譯器合成一個，各自的 env／init／fini 照舊，候選照 librime 的 MergedTranslation 方式合併。21 組開發集 40,690 鍵、2,685 次 Enter 裡，從沒有兩個 Lua 翻譯器同時對同一段出字，所以順序不變［替身］。
   - `lua/asus_shared.lua`：LM 快取只留最近寫過快取的 4 個 session；自訂縮寫表全程序共用一份。
   - `lua/asus_symbols.lua`：符號表全程序共用一份（每個 session 初始化留下的堆積 70 → 4 KB）。
@@ -37,7 +37,7 @@
 | daohui-weasel（Windows 前端、安裝檔） | `D:\src\daohui` | `daohui` | v0.17.4.22（2026-11-29，資料來自 `main` 5607637） |
 | daohui-squirrel（Mac 前端） | `D:\src\daohui-mac` | `daohui` | v1.1.2.29（2026-11-19，資料來自 `main` ec4ef06） |
 
-- `fix/userdb-junction` 比 `origin` 多一個提交（38f171a，12-06 的穩定度／延遲／學習改動，沒推送），這次的改動也還沒提交。
+- `fix/userdb-junction` 比 `origin` 多兩個提交，都沒推送：38f171a（12-06 的穩定度／延遲／學習改動）、bee961a（這次的卡頓修正）。
 - 三個都是公開的。daohui-squirrel 的 `upstream`（rime/squirrel）禁止推送。每一版 Windows 改了什麼寫在 `D:\src\daohui\DAOHUI.md`。
 
 ## 版本與資料
