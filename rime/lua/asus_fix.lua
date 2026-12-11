@@ -28,7 +28,7 @@
 --
 --   processor   lua_processor@*asus_fix*processor   (right after asus_shift)
 --   segmentor   lua_segmentor@*asus_fix*segmentor   (first)
---   translator  lua_translator@*asus_fix*translator (first)
+--   translator  first part of lua_translator@*asus_translate (lua/asus_translate.lua)
 --   filter      lua_filter@*asus_fix*filter         (after asus_compact)
 
 local fix_data = require("asus_fix_data")

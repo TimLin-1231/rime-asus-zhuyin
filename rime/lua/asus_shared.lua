@@ -12,7 +12,8 @@
 --      opened once per process.
 --   2. Window weights and conversions are shared across asus_typo, asus_lang
 --      and asus_edit in small two-generation tables (bounded size keeps
---      librime-lua's per-call GC fast and avoids sudden full-cache wipes).
+--      librime-lua's per-call GC fast and avoids sudden full-cache wipes),
+--      kept only for the CACHED_SESSIONS most recently used sessions.
 --   3. Per-session state (learn orig/applied/forgot/comp_left, edit busy, etc.)
 --      is keyed by a session id property on Context instead of Lua module
 --      locals, preventing concurrent apps in DaoHuiServer from clobbering each
@@ -25,6 +26,12 @@ local WEIGHT_GEN_MAX = 1200
 local CONV_GEN_MAX = 400
 local TYPO_GEN_MAX = 800
 local MAX_SESSIONS = 64
+-- Sessions whose LM caches are kept. The server keeps one session per
+-- application window it has seen (15 to 143 at once on this computer,
+-- 2026-12-04..10) and librime-lua walks the whole Lua heap at least once per
+-- key: caches of sessions nobody types in made every key slower. The caches
+-- of the least recently used session go when another one starts caching.
+local CACHED_SESSIONS = 4
 
 -- Process-wide OpenCC instances (immutable, read-only).
 local t2tw_cc
@@ -64,20 +71,48 @@ local sessions = {}
 local session_order = {}
 local next_sid = 0
 
+-- Empty LM caches (two generations each) on st.
+local function clear_caches(st)
+  -- (user-dict aware translator)
+  st.w_cur, st.w_prev, st.w_n = {}, {}, 0
+  st.c_cur, st.c_prev, st.c_n = {}, {}, 0
+  -- (window-level typo corrections; also cleared on commit or learn change)
+  st.tw_cur, st.tw_prev, st.tw_n = {}, {}, 0
+  -- (clean, user-dict-free translator: never invalidated by commits)
+  st.cw_cur, st.cw_prev, st.cw_n = {}, {}, 0
+  st.cc_cur, st.cc_prev, st.cc_n = {}, {}, 0
+end
+
+-- Sessions holding cache entries, by last use (see CACHED_SESSIONS).
+local cached = {}  -- sid -> tick of last cache write
+local cache_tick = 0
+
+-- Before st adds a cache entry: st is the most recent; when that makes more
+-- than CACHED_SESSIONS sessions with caches, the least recent loses its.
+local function cache_writer(st)
+  cache_tick = cache_tick + 1
+  local fresh = cached[st.id] == nil
+  cached[st.id] = cache_tick
+  if not fresh then return end
+  local n, oldest, oldest_tick = 0, nil, math.huge
+  for sid, tick in pairs(cached) do
+    n = n + 1
+    if tick < oldest_tick then oldest, oldest_tick = sid, tick end
+  end
+  if n > CACHED_SESSIONS and oldest then
+    cached[oldest] = nil
+    local old = sessions[oldest]
+    if old then clear_caches(old) end
+  end
+end
+
 local function new_session(sid, ctx)
   local st = {
     id = sid,
     refs = 0,
     tr = nil,        -- lazy script_translator@translator
     clean_tr = nil,  -- lazy script_translator@clean_translator
-    -- Two-generation bounded LM caches (user-dict aware translator).
-    w_cur = {}, w_prev = {}, w_n = 0,
-    c_cur = {}, c_prev = {}, c_n = 0,
-    -- Window-level typo correction cache (cleared on commit or learn change).
-    tw_cur = {}, tw_prev = {}, tw_n = 0,
-    -- Clean (user-dict-free) LM caches (never invalidated by commits).
-    cw_cur = {}, cw_prev = {}, cw_n = 0,
-    cc_cur = {}, cc_prev = {}, cc_n = 0,
+    -- (LM caches: clear_caches)
     -- Cached per-session data.
     shortcuts = nil,
     commit_gen = 0,
@@ -97,6 +132,7 @@ local function new_session(sid, ctx)
     edit_busy = false,
     tab_busy = false,
   }
+  clear_caches(st)
   sessions[sid] = st
   session_order[#session_order + 1] = sid
   -- Evict stale unreferenced entries if sessions ever grow unexpectedly.
@@ -106,6 +142,7 @@ local function new_session(sid, ctx)
     if old and old.refs <= 0 then
       if old.commit_conn then old.commit_conn:disconnect() end
       sessions[old_id] = nil
+      cached[old_id] = nil
     end
   end
   return st
@@ -148,6 +185,7 @@ function M.release(env)
     st.tr = nil
     st.clean_tr = nil
     sessions[sid] = nil
+    cached[sid] = nil
   end
 end
 
@@ -193,13 +231,24 @@ function M.clean_translator(engine)
   return st.clean_tr or nil
 end
 
--- Cached shortcuts map per session (avoids reading shortcuts.txt twice).
+-- The shortcuts map (read-only), one for the whole process while
+-- shortcuts.txt stays the same: every session used to keep its own copy on
+-- the Lua heap that librime-lua walks at every key. Per session only a
+-- reference (avoids reading shortcuts.txt twice for one session).
+local shortcuts_map, shortcuts_text = nil, nil
+
 function M.shortcuts(ctx)
   local st = M.session(ctx)
   if st and st.shortcuts ~= nil then return st.shortcuts end
-  local map = require("asus_shortcuts").load(rime_api.get_user_data_dir() .. "/shortcuts.txt")
-  if st then st.shortcuts = map end
-  return map
+  local path = rime_api.get_user_data_dir() .. "/shortcuts.txt"
+  local f = io.open(path, "rb")
+  local text = f and f:read("a") or ""
+  if f then f:close() end
+  if shortcuts_map == nil or text ~= shortcuts_text then
+    shortcuts_map, shortcuts_text = require("asus_shortcuts").load(path), text
+  end
+  if st then st.shortcuts = shortcuts_map end
+  return shortcuts_map
 end
 
 local function query_weight(tr, keys)
@@ -234,6 +283,7 @@ function M.weight(engine, keys)
   local tr = M.translator(engine)
   if not tr then return nil, 1 end
   local w, n = query_weight(tr, keys)
+  cache_writer(st)
   if st.w_n >= WEIGHT_GEN_MAX then
     st.w_prev, st.w_cur, st.w_n = st.w_cur, {}, 0
   end
@@ -253,6 +303,7 @@ function M.clean_weight(engine, keys)
   local tr = M.clean_translator(engine)
   if not tr then return nil, 1 end
   local w, n = query_weight(tr, keys)
+  cache_writer(st)
   if st.cw_n >= WEIGHT_GEN_MAX then
     st.cw_prev, st.cw_cur, st.cw_n = st.cw_cur, {}, 0
   end
@@ -309,6 +360,7 @@ function M.convert(engine, keys, apply_tw)
   local tr = M.translator(engine)
   if not tr then return nil end
   local text = query_convert(tr, keys, apply_tw)
+  cache_writer(st)
   if st.c_n >= CONV_GEN_MAX then
     st.c_prev, st.c_cur, st.c_n = st.c_cur, {}, 0
   end
@@ -335,6 +387,7 @@ function M.clean_info(engine, keys, apply_tw)
   local tr = M.clean_translator(engine)
   if not tr then return nil, nil end
   local text, at = query_convert(tr, keys, apply_tw)
+  cache_writer(st)
   if st.cc_n >= CONV_GEN_MAX then
     st.cc_prev, st.cc_cur, st.cc_n = st.cc_cur, {}, 0
   end
@@ -360,6 +413,7 @@ end
 function M.typo_put(ctx, key, val)
   local st = M.session(ctx)
   if not st then return end
+  cache_writer(st)
   if st.tw_n >= TYPO_GEN_MAX then
     st.tw_prev, st.tw_cur, st.tw_n = st.tw_cur, {}, 0
   end

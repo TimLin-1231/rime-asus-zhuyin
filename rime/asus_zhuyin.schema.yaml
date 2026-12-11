@@ -54,13 +54,14 @@ engine:
     - punct_segmentor
     - fallback_segmentor
   translators:
-    - lua_translator@*asus_fix*translator  # the AI correction, then the original
     - punct_translator
-    - lua_translator@*asus_symbols*translator
-    - lua_translator@*asus_shortcuts  # rime/shortcuts.txt
-    - lua_translator@*asus_lang*translator  # English words, dropped stray keys
-    - lua_translator@*asus_typo*translator  # keys that are no syllable (typo)
-    - lua_translator@*asus_edit*translator  # locks the text before the editing cursor
+    # The six Lua translators, in this order, as one (lua/asus_translate.lua:
+    # the bundled librime-lua runs a full Lua garbage collection per Lua
+    # translator per key): asus_fix (the AI correction, then the original),
+    # asus_symbols, asus_shortcuts (rime/shortcuts.txt), asus_lang (English
+    # words, dropped stray keys), asus_typo (keys that are no syllable),
+    # asus_edit (locks the text before the editing cursor).
+    - lua_translator@*asus_translate
     - script_translator
   filters:
     - simplifier@zh_hans

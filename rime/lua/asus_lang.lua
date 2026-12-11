@@ -39,7 +39,7 @@
 -- (filter lua_filter@*asus_lang*digits).
 --
 --   segmentor   lua_segmentor@*asus_lang*segmentor   (before abc_segmentor)
---   translator  lua_translator@*asus_lang*translator
+--   translator  part of lua_translator@*asus_translate (lua/asus_translate.lua)
 -- Data: opencc/asus_en.json(.txt) and lua/asus_zhuyin_data.lua
 -- (tools/build_lang_data.py).
 

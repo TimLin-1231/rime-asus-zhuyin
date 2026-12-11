@@ -174,32 +174,88 @@ def check_deploy() -> None:
         report("OK", "部署", f"上次部署 {dt.datetime.fromtimestamp(built):%m-%d %H:%M}，之後設定沒有改過")
 
 
-def check_slow_log() -> None:
+def server_log_dir() -> Path | None:
     temps = [Path(os.environ.get("TEMP", "")), Path(os.environ.get("LOCALAPPDATA", "")) / "Temp"]
-    path = next((t / "rime.daohui" / "DaoHuiServer.slow.log" for t in temps
-                 if (t / "rime.daohui" / "DaoHuiServer.slow.log").exists()), None)
-    if not path:
-        report("WARN", "伺服器慢速紀錄", "找不到 DaoHuiServer.slow.log")
-        return
-    since = dt.datetime.now() - dt.timedelta(hours=24)
-    slow = []
+    return next((t / "rime.daohui" for t in temps if (t / "rime.daohui").is_dir()), None)
+
+
+# Keys the server took 100 ms or more for (it logs nothing faster). Before
+# the one-Lua-translator fix (lua/asus_translate.lua) a busy day had 524.
+SLOW_KEYS_WARN = 30
+
+
+def slow_keys(path: Path, since: dt.datetime, until: dt.datetime | None = None) -> list[int]:
+    """Milliseconds (lock wait + handling) of each key request in the slow log
+    between since and until (all of them are 100 ms or more)."""
+    out = []
     pat = re.compile(r"^(\S+ \S+) (\w+) .* waited (\d+) ms for the lock, handled in (\d+) ms")
     for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
         m = pat.match(line)
-        if not m:
+        if not m or m.group(2) != "key":
             continue
         try:
             t = dt.datetime.strptime(m.group(1)[:19], "%Y-%m-%d %H:%M:%S")
         except ValueError:
             continue
-        total = int(m.group(3)) + int(m.group(4))
-        if t >= since and m.group(2) == "key" and total >= 500:
-            slow.append(total)
-    if slow:
-        report("WARN", "伺服器慢速紀錄", f"最近 24 小時有 {len(slow)} 個按鍵處理超過 0.5 秒（最慢 {max(slow)} ms）。"
-               "超過 1 秒的按鍵會直接交給應用程式")
+        if t >= since and (until is None or t < until):
+            out.append(int(m.group(3)) + int(m.group(4)))
+    return out
+
+
+def check_slow_log() -> None:
+    d = server_log_dir()
+    path = d / "DaoHuiServer.slow.log" if d else None
+    if not path or not path.exists():
+        report("WARN", "伺服器慢速紀錄", "找不到 DaoHuiServer.slow.log")
+        return
+    slow = slow_keys(path, dt.datetime.now() - dt.timedelta(hours=24))
+    over = [ms for ms in slow if ms >= 500]
+    summary = (f"最近 24 小時 100 ms 以上的按鍵 {len(slow)} 個（300 ms 以上 "
+               f"{sum(ms >= 300 for ms in slow)} 個，0.5 秒以上 {len(over)} 個"
+               f"{f'，最慢 {max(slow)} ms' if slow else ''}）")
+    if over:
+        report("WARN", "伺服器慢速紀錄", summary + "。超過 1 秒的按鍵會直接交給應用程式")
+    elif len(slow) > SLOW_KEYS_WARN:
+        report("WARN", "伺服器慢速紀錄", summary + "：打字會覺得卡",
+               "C:\\Users\\User\\anaconda3\\python.exe tools\\profile_lua.py --userdb --sessions 20（看每鍵的完整回收次數與堆積）")
     else:
-        report("OK", "伺服器慢速紀錄", "最近 24 小時沒有超過 0.5 秒的按鍵")
+        report("OK", "伺服器慢速紀錄", summary)
+
+
+# Sessions the server keeps at once: each is on the Lua heap that every key's
+# full collection walks (docs/dev/librime-gotchas.md). Seen 15 to 143.
+SESSIONS_WARN = 80
+
+
+def engine_counts(log: Path) -> tuple[int, int, str]:
+    """(alive at the end, peak, time of the peak) of librime engines (one per
+    session, plus one per schema switch) in a librime INFO log."""
+    alive = peak = 0
+    peak_at = ""
+    for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
+        if "engine.cc:72] starting engine" in line:
+            alive += 1
+            if alive > peak:
+                peak, peak_at = alive, line[10:15]
+        elif "engine.cc:96] engine disposed" in line:
+            alive -= 1
+    return alive, peak, peak_at
+
+
+def check_sessions() -> None:
+    d = server_log_dir()
+    logs = sorted(d.glob("rime.daohui.*.INFO.*.log"), key=lambda p: p.stat().st_mtime) if d else []
+    logs = [p for p in logs if p.stat().st_size > 0]
+    if not logs:
+        report("OK", "伺服器 session 數", "還沒有紀錄（伺服器啟動後的紀錄要等一陣子才寫出）")
+        return
+    alive, peak, at = engine_counts(logs[-1])
+    detail = f"最新紀錄（{logs[-1].name[-30:-4]}）：現在 {alive} 個，最多 {peak} 個（{at}）"
+    if peak > SESSIONS_WARN:
+        report("WARN", "伺服器 session 數", detail + "：每個 session 都在每鍵要整個走過的 Lua 堆積裡",
+               "關掉不用的程式或視窗；伺服器每天 00:30 備份時會重啟")
+    else:
+        report("OK", "伺服器 session 數", detail)
 
 
 def check_repo() -> None:
@@ -253,7 +309,7 @@ def main() -> int:
     if sys.stdout:
         sys.stdout.reconfigure(encoding="utf-8")
     for check in (check_server, check_tasks, check_backup, check_backup_marker, check_deploy, check_slow_log,
-                  check_repo, check_environment):
+                  check_sessions, check_repo, check_environment):
         try:
             check()
         except Exception as e:  # one broken check must not hide the others

@@ -64,6 +64,7 @@ flowchart TB
 | | `asus_typo` | 拼不成注音的按鍵（多按、少按） |
 | | `asus_lang`、`asus_shortcuts`、`asus_symbols` | 英文字、自訂縮寫、符號 |
 | | `asus_edit` | 游標前已經改好的字固定不動 |
+| | `asus_translate` | 上面 `asus_typo`、`asus_lang`、`asus_shortcuts`、`asus_symbols`、`asus_edit` 加上 `asus_fix` 這六個 Lua 翻譯器合成一個：這版 librime-lua 每個 Lua 翻譯器每鍵都做一次完整的記憶體回收 |
 | ④ filters | `asus_typo` | 按到旁邊的鍵（ㄈ→ㄌ），用整句的分數判斷 |
 | | `asus_tw` | 台灣用語：宕機→當機、坐標→座標 |
 | | `asus_grammar` | 的／得／地、在／再 |

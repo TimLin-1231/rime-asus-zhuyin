@@ -61,14 +61,27 @@ local CTRL_PUNCT = {
 local SHIFTED = { [";"] = ":", ["/"] = "?", ["1"] = "!", ["["] = "{", ["]"] = "}",
                   ["9"] = "(", ["0"] = ")" }
 
+-- Categories read last, shared by every session (read-only): each session
+-- used to build its own (~30 KB per component, two components), and the
+-- server keeps dozens of sessions on a Lua heap that librime-lua walks at
+-- every key (lua/asus_translate.lua). Rebuilt when the config differs.
+local shared_cats, shared_sig = nil, nil
+
 -- Load categories from the schema config: { {name=, items={{key=, sym=}}, map={} } }
 local function load_categories(config)
-  local cats = {}
   local n = config:get_list_size("asus_symbols/categories") or 0
+  local names, layouts, sig = {}, {}, {}
   for i = 0, n - 1 do
     local base = "asus_symbols/categories/@" .. i
-    local name = config:get_string(base .. "/name") or ("#" .. (i + 1))
-    local layout = config:get_string(base .. "/layout") or ""
+    names[i + 1] = config:get_string(base .. "/name") or ("#" .. (i + 1))
+    layouts[i + 1] = config:get_string(base .. "/layout") or ""
+    sig[#sig + 1] = names[i + 1] .. "\1" .. layouts[i + 1]
+  end
+  sig = table.concat(sig, "\2")
+  if shared_cats and sig == shared_sig then return shared_cats end
+  local cats = {}
+  for i = 1, n do
+    local name, layout = names[i], layouts[i]
     local cat = { name = name, items = {}, map = {} }
     for item in layout:gmatch("%S+") do
       local key, sym = item:sub(1, 1), item:sub(2)
@@ -79,6 +92,7 @@ local function load_categories(config)
     end
     cats[#cats + 1] = cat
   end
+  shared_cats, shared_sig = cats, sig
   return cats
 end
 

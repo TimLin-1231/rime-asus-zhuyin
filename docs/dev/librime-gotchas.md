@@ -31,12 +31,16 @@
 - uniquifier 會把插入的候選重新包一層：用 span＋文字比對，不要用物件比對。
 - `Component.Translator(env.engine, "", "script_translator@translator")` 再 `query()` 可以在 Lua 裡另外轉換；句子權重用 `cand:get_genuine():to_phrase().weight`；句子裡的 `DictEntry.commit_count` 永遠是 0。
 - librime-lua 沒辦法替「指定的一段文字」打語言模型分數，所以依前後文判斷的學習只能做到看相鄰字。
-- 大的詞表要放在 OpenCC 字典裡，不要放 Lua table：放 table 每鍵多約 40 ms（每次呼叫的 GC）。
+- 大的詞表要放在 OpenCC 字典裡，不要放 Lua table：放 table 每鍵多約 40 ms（見下一條）。
+- Windows 內附的 librime-lua 每次銷毀一個 `LuaTranslation` 就做一次**完整**的 Lua 垃圾回收（`lua_gc(LUA_GCCOLLECT)`），要走過整個 Lua 堆積；自動回收實際上沒在跑，只靠這個（拿掉所有 Lua 翻譯器後，堆積漲到 47 MB、一次回收都沒有）。每個 Lua 翻譯器每查一段就有一次，有沒有出候選都一樣；Lua filter 不會（2026-12-11 用 `tools/profile_lua.py` 數的：拿掉一個 translator 每鍵 6 → 5 次，拿掉 filter 不變；換成 generational 或 incremental 模式都一樣）。所以：Lua 翻譯器只能有一個（`asus_translate.lua`），堆積要小，每個 session 的狀態更要小（伺服器同時留著 15 到 143 個 session，全在同一個 Lua 堆積裡）。多 10 MB 的閒置 table，每鍵從 3.6 ms 變 63 ms。上游 2026-05 的 ec52e48 改成 256 次才一次完整回收，換新版 librime 之後要重量。
+- `tools/profile_lua.py` 量每個 Lua 元件的時間、每鍵完整回收次數、多 session 的堆積；`tests/test_lua_heap.py` 守住上面這幾件事。
 - `Composition` 沒有 `size()`。
 - `select_notifier` 觸發時 `Engine::OnSelect` 已經往下走了：要記錄使用者選了什麼，得在 processor 裡、`asus_keys` 之前記。
 - 在選字當中呼叫會改選單的東西（例如記住英文字）會把選單在選字底下重建：延到送出時再做。
 - librime 的預覽一定會把 `cand._end` 之後的輸入原樣接在後面；反白比整段短的候選時，行內就會出現按鍵（`asus_list.lua` 用替身解決）。
 - librime-lua 的 Lua 狀態是整個行程共用的：模組的 local 變數所有程式共用。
+- `rime.lua`（使用者目錄）會在任何元件建立前執行一次；`*模組*名稱` 由全域的 `require` 載入，所以可以在 `rime.lua` 裡先把模組包起來（`tools/profile_shim.lua` 就是這樣量時間的）。
+- 建立 session 後再 `select_schema`，元件會建兩次（第一次是預設方案）：每個 session 的 init 跑兩遍。
 - Rime 對空輸入的 segment 也會回報 `is_composing`：前端會因此開一個 TSF 組字，邊顯示小框邊放行按鍵並不安全。
 - `UserDb`（LevelDB）可以用，但查詢的 iterator 可能還活著時不能關掉（會當掉）：開著用到行程結束，iterator 用完 `collectgarbage()`。
 - Lua 的 `io.open` 可以開具名管道；讀到已關閉的一端時 `f:read("a")` 回傳 nil（所以伺服器送一行、Lua 讀 `"l"`）；只有一個管道實例時連續寫入會掉資料（開 4 個）。

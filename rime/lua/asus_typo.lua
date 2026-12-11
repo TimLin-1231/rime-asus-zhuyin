@@ -18,7 +18,7 @@
 -- converts them: each typo syllable is replaced by the variant (neighbour
 -- key, or one key dropped) that gives the best sentence weight.
 --
---   translator  lua_translator@*asus_typo*translator
+--   translator  part of lua_translator@*asus_translate (lua/asus_translate.lua)
 --   filter      lua_filter@*asus_typo*filter  (before asus_grammar)
 -- asus_typo/enabled: false turns it off.
 
