@@ -7,18 +7,18 @@
     <description>島輝 DaoHui for macOS Appcast 更新頻道</description>
     <language>zh</language>
     <item>
-      <title>島輝 1.1.2.29</title>
-      <description><![CDATA[<p>島輝 1.1.2.29</p><ul><li>打「ㄔㄥˊㄕˋ」，第一個候選是「程式」</li><li>展開的候選清單，最後一列會顯示注音</li><li>先顯示按鍵：按 Backspace 刪掉沒打完的鍵之後，小框的注音是對的，按 Enter 送出的是轉好的字</li><li>先顯示按鍵：打存過的 email 開頭時，小框又會出現「⇥地址」提示</li><li>自訂縮寫（例如 ㄉㄓ）在先顯示按鍵時也排第一，按 Enter 送出展開的內容</li><li>錯字更正的暫存有上限，長時間使用不會越用越佔記憶體</li><li>不需要重新下載模型</li></ul><p><a href="https://github.com/TimLin-1231/daohui-squirrel/releases/tag/v1.1.2.29">完整的更新說明</a></p>]]></description>
+      <title>島輝 1.1.2.31</title>
+      <description><![CDATA[<p>島輝 1.1.2.31</p><ul><li>減少輸入注音及按下 Enter 時的重複運算，限制多個視窗共用的快取大小。</li><li>中英混打時，遇到相同輸入反覆重新分段，會提早停止重試，保留已輸入的內容。</li><li>更新選詞和下一詞預測，沿用已安裝的語言模型。</li></ul><p><a href="https://github.com/TimLin-1231/daohui-squirrel/releases/tag/v1.1.2.31">完整的更新說明</a></p>]]></description>
       <sparkle:minimumSystemVersion>13.0.0</sparkle:minimumSystemVersion>
-      <pubDate>Thu, 19 Nov 2026 12:26:10 +0000</pubDate>
-      <enclosure url="https://github.com/TimLin-1231/daohui-squirrel/releases/download/v1.1.2.29/DaoHui-1.1.2.29.pkg"
-                 sparkle:version="1.1.2.29"
-                 sparkle:shortVersionString="1.1.2.29"
-                 sparkle:edSignature="zIuRNFnHGZI9bQa4JenmW2djN08+gffKRLPn0ES1RtESJc+HCq0TscSp/0ImJl6FdXzSLKXJ5IXgCOaCDd0rBg=="
+      <pubDate>Sun, 13 Dec 2026 11:37:51 +0000</pubDate>
+      <enclosure url="https://github.com/TimLin-1231/daohui-squirrel/releases/download/v1.1.2.31/DaoHui-1.1.2.31.pkg"
+                 sparkle:version="1.1.2.31"
+                 sparkle:shortVersionString="1.1.2.31"
+                 sparkle:edSignature="cutBJLqn/zGrVxNeB/2rLpD1sehz9cieCPrO76WjArjh4aIJTu/oFHyolHgE762x5hx7Xjk1frjHWQR+KPNgDQ=="
                  sparkle:os="macos"
-                 length="26446125"
+                 length="27464570"
                  type="application/octet-stream"
-                 daohui:sha256="31c52854620433868df6a51cd3d63f617f4a7d9f1c03cb439b6ea93f300a6ff9"/>
+                 daohui:sha256="b3b863c10be22afe688937cdde54170c487564817f031429a8c264482ac6d294"/>
     </item>
   </channel>
 </rss>
