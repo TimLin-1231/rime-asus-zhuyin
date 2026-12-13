@@ -312,7 +312,7 @@ function M.clean_weight(engine, keys)
   return w or nil, n
 end
 
-local function query_convert(tr, keys, apply_tw)
+local function query_convert(tr, keys, apply_tw, boundaries)
   local text, at = false, nil
   local seg = Segment(0, #keys)
   seg.tags = Set({ "abc" })
@@ -321,14 +321,17 @@ local function query_convert(tr, keys, apply_tw)
     for c in t:iter() do
       if c._end == #keys then
         text = c.text
-        local g = c:get_genuine()
-        local ok, sen = pcall(get_sentence, g)
-        if ok and sen and sen.entrys then
-          at = { [0] = true }
-          local pos = 0
-          for _, e in ipairs(sen.entrys) do
-            pos = pos + (utf8.len(e.text) or 0)
-            at[pos] = true
+        -- Reading entrys materializes a Lua table. Only clean_info uses it.
+        if boundaries then
+          local ok, sen = pcall(get_sentence, c:get_genuine())
+          local entries = ok and sen and sen.entrys
+          if entries then
+            at = { [0] = true }
+            local pos = 0
+            for _, e in ipairs(entries) do
+              pos = pos + (utf8.len(e.text) or 0)
+              at[pos] = true
+            end
           end
         end
       end
@@ -386,7 +389,7 @@ function M.clean_info(engine, keys, apply_tw)
   if hit ~= nil then return hit[1] or nil, hit[2] end
   local tr = M.clean_translator(engine)
   if not tr then return nil, nil end
-  local text, at = query_convert(tr, keys, apply_tw)
+  local text, at = query_convert(tr, keys, apply_tw, true)
   cache_writer(st)
   if st.cc_n >= CONV_GEN_MAX then
     st.cc_prev, st.cc_cur, st.cc_n = st.cc_cur, {}, 0

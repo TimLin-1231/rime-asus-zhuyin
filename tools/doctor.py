@@ -26,6 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import procprio  # noqa: E402
+from rsi import events, feedback, server_log_dir  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 RIME = ROOT / "rime"
@@ -174,32 +175,12 @@ def check_deploy() -> None:
         report("OK", "部署", f"上次部署 {dt.datetime.fromtimestamp(built):%m-%d %H:%M}，之後設定沒有改過")
 
 
-def server_log_dir() -> Path | None:
-    temps = [Path(os.environ.get("TEMP", "")), Path(os.environ.get("LOCALAPPDATA", "")) / "Temp"]
-    return next((t / "rime.daohui" for t in temps if (t / "rime.daohui").is_dir()), None)
-
-
-# Keys the server took 100 ms or more for (it logs nothing faster). Before
-# the one-Lua-translator fix (lua/asus_translate.lua) a busy day had 524.
-SLOW_KEYS_WARN = 30
-
-
 def slow_keys(path: Path, since: dt.datetime, until: dt.datetime | None = None) -> list[int]:
     """Milliseconds (lock wait + handling) of each key request in the slow log
     between since and until (all of them are 100 ms or more)."""
-    out = []
-    pat = re.compile(r"^(\S+ \S+) (\w+) .* waited (\d+) ms for the lock, handled in (\d+) ms")
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-        m = pat.match(line)
-        if not m or m.group(2) != "key":
-            continue
-        try:
-            t = dt.datetime.strptime(m.group(1)[:19], "%Y-%m-%d %H:%M:%S")
-        except ValueError:
-            continue
-        if t >= since and (until is None or t < until):
-            out.append(int(m.group(3)) + int(m.group(4)))
-    return out
+    with path.open(encoding="utf-8", errors="replace") as lines:
+        return [wait + work for t, wait, work in events(lines)
+                if t >= since and (until is None or t < until)]
 
 
 def check_slow_log() -> None:
@@ -208,16 +189,22 @@ def check_slow_log() -> None:
     if not path or not path.exists():
         report("WARN", "伺服器慢速紀錄", "找不到 DaoHuiServer.slow.log")
         return
-    slow = slow_keys(path, dt.datetime.now() - dt.timedelta(hours=24))
-    over = [ms for ms in slow if ms >= 500]
-    summary = (f"最近 24 小時 100 ms 以上的按鍵 {len(slow)} 個（300 ms 以上 "
-               f"{sum(ms >= 300 for ms in slow)} 個，0.5 秒以上 {len(over)} 個"
-               f"{f'，最慢 {max(slow)} ms' if slow else ''}）")
-    if over:
-        report("WARN", "伺服器慢速紀錄", summary + "。超過 1 秒的按鍵會直接交給應用程式")
-    elif len(slow) > SLOW_KEYS_WARN:
-        report("WARN", "伺服器慢速紀錄", summary + "：打字會覺得卡",
-               "C:\\Users\\User\\anaconda3\\python.exe tools\\profile_lua.py --userdb --sessions 20（看每鍵的完整回收次數與堆積）")
+    data = feedback(path, dt.datetime.now())
+    slow, previous = data["last_24h"], data["previous_24h"]
+    summary = f"最近 24 小時 100 ms 以上的按鍵 {slow['count']} 個"
+    if slow["count"]:
+        summary += (f"（≥300 ms 有 {slow['ge300']} 個，≥500 ms 有 {slow['ge500']} 個，"
+                    f"≥1 秒有 {slow['ge1000']} 個，最慢 {slow['max_ms']} ms）。"
+                    f"慢鍵累計等鎖 {slow['lock_ms']} ms、處理 {slow['handling_ms']} ms")
+    if previous:
+        summary += f"。前 24 小時慢鍵 {previous['count']} 個（未記錄總鍵數）"
+    if data["status"] == "warn":
+        fix = ("先檢查同步、備份等工作是否同時佔用伺服器"
+               if slow["lock_ms"] > slow["handling_ms"] else
+               "python tools\\profile_lua.py --userdb --sessions 20（看每鍵的完整回收次數與堆積）")
+        report("WARN", "伺服器慢速紀錄", summary, fix)
+    elif data["status"] == "insufficient":
+        report("WARN", "伺服器慢速紀錄", "最近 48 小時沒有可用的慢鍵紀錄，無法判定打字速度")
     else:
         report("OK", "伺服器慢速紀錄", summary)
 

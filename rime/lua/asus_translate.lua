@@ -36,11 +36,11 @@
 --   - lua_translator@*asus_translate
 
 local PARTS = {
-  { "asus_fix", "translator" },
-  { "asus_symbols", "translator" },
+  { "asus_fix", "translator", "asus_fix" },
+  { "asus_symbols", "translator", "asus_symbol" },
   { "asus_shortcuts", nil },
   { "asus_lang", "translator" },
-  { "asus_typo", "translator" },
+  { "asus_typo", "translator", "asus_fix" },
   { "asus_edit", "translator" },
 }
 
@@ -67,6 +67,7 @@ function M.init(env)
       warn(name .. ": no func")
     else
       local part = { name = name, env = { engine = env.engine, name_space = env.name_space } }
+      part.tag = spec[3]
       if type(obj) == "function" then
         part.func = obj
       elseif type(obj) == "table" and type(obj.func) == "function" then
@@ -134,9 +135,13 @@ M.on_round = nil
 function M.func(input, seg, env)
   local streams = {}
   for _, part in ipairs(env.parts) do
-    local s = { part = part, co = coroutine.create(part.func) }
-    step(s, input, seg, part.env)
-    if s.head then streams[#streams + 1] = s end
+    -- Mirror the single-tag translators' early returns before allocating
+    -- their coroutine stacks. Keep the module checks for standalone use.
+    if not part.tag or seg:has_tag(part.tag) then
+      local s = { part = part, co = coroutine.create(part.func) }
+      step(s, input, seg, part.env)
+      if s.head then streams[#streams + 1] = s end
+    end
   end
   if M.on_round then
     local names = {}
