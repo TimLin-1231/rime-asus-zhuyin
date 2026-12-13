@@ -1,15 +1,15 @@
-# 現況（2026-12-11 改寫）
+# 現況（2026-12-13 改寫）
 
 這份每次是改寫，不是追加；80 行以內。未結事項在 `OPEN.md`。
 
-## 進行中：卡頓（每鍵 100–400 ms），已改 `rime/`，等使用者重新部署
+## Windows 已部署，持續觀察真實按鍵延遲
 
 - 真實紀錄：伺服器慢速紀錄（`%TEMP%\rime.daohui\DaoHuiServer.slow.log`，只記 100 ms 以上）12-07 一天 524 個鍵，Enter 最多（中位數 156 ms），聲調鍵、空白、標點次之；12-10 有 74 個。
 - 原因（替身量到，2026-12-11，`tools/profile_lua.py`）：
   - Windows 的 librime-lua（librime 1.13.1）每銷毀一個 `LuaTranslation` 就做一次**完整** Lua 垃圾回收，要走過整個 Lua 堆積。每個 Lua 翻譯器每查一段就一次：6 個翻譯器＝每鍵 6 次、Enter 約 20 次。多 10 MB 的閒置 table，每鍵從 3.6 ms 變 63 ms。
   - 伺服器同時留著 15–143 個 session（rime 紀錄的 engine 數；12-07 22:36–22:40 Chrome 重連開了 114 個），全在同一個 Lua 堆積裡；12-06 那版又讓每個 session 各有一組 LM 快取。
   - 真的學習資料＋8 個 session：拿掉 6 個 Lua 翻譯器，打字 8.4 → 2.2 ms/鍵、Enter 17.4 → 1.0 ms。
-- 已改（`rime/`，提交在 `fix/userdb-junction` bee961a，還沒推送、還沒部署）：
+- `rime/` 的主要改動已推送至 `main`，Windows 於 12-13 09:11 重新部署。
   - `lua/asus_translate.lua`：6 個 Lua 翻譯器合成一個，各自的 env／init／fini 照舊，候選照 librime 的 MergedTranslation 方式合併。21 組開發集 40,690 鍵、2,685 次 Enter 裡，從沒有兩個 Lua 翻譯器同時對同一段出字，所以順序不變［替身］。
   - `lua/asus_shared.lua`：LM 快取只留最近寫過快取的 4 個 session；自訂縮寫表全程序共用一份。
   - `lua/asus_symbols.lua`：符號表全程序共用一份（每個 session 初始化留下的堆積 70 → 4 KB）。
@@ -17,7 +17,8 @@
 - 新的檢查：`tests/test_lua_heap.py` 9 項（只有一個 Lua 翻譯器、沒有兩個部分同時出字、每鍵與每次 Enter 的完整回收次數、每個 session 的堆積、session 來去後有沒有還回），兩種模式 9/9（`20261211T073829Z-38f171a-dirty.json`）；`LUA_HEAP_MUTANT=translators|caches|leak|twoparts` 四個故意弄壞的版本各自讓目標檢查失敗（`20261211T073447Z`、`073534Z`、`073606Z`、`073636Z`）。doctor 改報 100 ms 以上的按鍵數（超過 30 個提醒；12-07 那天會是 524）和 session 高峰（超過 80 提醒；12-07 是 143）。
 - 審查（四個角度、每項再找人反駁）：沒有會打錯字或當掉的問題；改了它找到的測試漏洞（主 session 的快取被淘汰會蓋掉殘留）、剖析工具的時間歸屬、縮寫表共用、子模組缺欄位時要記錯。
 - 全部測試：見下面「驗證到哪一層」。
-- 下一步（使用者）：在任一程式的語言列按「重新部署」，照常打字；之後每天開工時 doctor 的「伺服器慢速紀錄」應該是 100 ms 以上 30 個以下（OPEN.md 第一列）。
+- 12-13 更新。依標籤跳過沒有候選的翻譯器，一般轉換省略未使用的詞界計算。相同按鍵、相同輸入反覆分段時，第 25 次回退嘗試即停止，保留原先跨輸入的限制。故意加入舊錯誤時，原本第 101 次才停止，曾耗時 2.5 秒。
+- 本機 `tools/doctor.py` 已整合 `tools/rsi.py --check` 的慢鍵統計。部署前 24 小時有 43 個慢鍵，最慢 703 ms。沒有總鍵數，不能用慢鍵次數推算比例。
 
 ## 這台電腦上正在使用的
 
@@ -35,9 +36,9 @@
 |---|---|---|---|
 | rime-asus-zhuyin（方案、Lua、工具、設定程式、更新資訊） | `D:\Document\輸入法` | `main`（現在在 `fix/userdb-junction`） | 只有語言模型 `model-wanxiang-lts-20261006` |
 | daohui-weasel（Windows 前端、安裝檔） | `D:\src\daohui` | `daohui` | v0.17.4.22（2026-11-29，資料來自 `main` 5607637） |
-| daohui-squirrel（Mac 前端） | `D:\src\daohui-mac` | `daohui` | v1.1.2.29（2026-11-19，資料來自 `main` ec4ef06） |
+| daohui-squirrel（Mac 前端） | `D:\src\daohui-mac` | `daohui` | v1.1.2.31（2026-12-13，資料來自 `main` 01a106c，搶先版） |
 
-- `fix/userdb-junction` 比 `origin` 多兩個提交，都沒推送：38f171a（12-06 的穩定度／延遲／學習改動）、bee961a（這次的卡頓修正）。
+- Windows 前端 a8c1d99 已推送，GitHub Actions 49100968628 的逾時、重連與 800 次並行按鍵測試通過。這次未發行 Windows 安裝檔。
 - 三個都是公開的。daohui-squirrel 的 `upstream`（rime/squirrel）禁止推送。每一版 Windows 改了什麼寫在 `D:\src\daohui\DAOHUI.md`。
 
 ## 版本與資料
@@ -55,8 +56,9 @@
 
 ## 驗證到哪一層
 
-- 卡頓修正：替身（上面的數字）；還沒在真的程式裡看過（要部署後看 doctor 的慢速紀錄）。第二種證據會是真實伺服器的慢速紀錄，不是替身。
-- 測試：全部 39 個追蹤中的測試檔兩種模式 78/78（`20261211T073935Z-38f171a-dirty.json`）；`test_lua_heap.py` 還沒追蹤，另外指名跑兩種模式 2/2（`20261211T073829Z-38f171a-dirty.json`）［替身］。
+- ［真實程式］Windows 部署程式回傳 0，doctor 確認 09:11 部署。實際應用程式內的延遲與候選視窗尚待觀察。
+- ［替身］`20261213T111629Z-01a106c.json` 兩種模式 82/82。先顯示按鍵模式下 test_lua_heap 平均每鍵 5.06 ms、Enter 9.09 ms。兩模式的 test_stage9 都通過 13/13。
+- ［CI］Mac 1.1.2.31（ddba4b5）建置、部署、打字與發版通過（49104549466）。ZIP、PKG 都通過舊版 Sparkle 公鑰、長度和 SHA-256 驗證。兩條線上更新來源已核對。Mac 全新安裝、重跑與移除通過（49126105437）。尚未在使用者的 Mac 上試打。
 - 改之前／之後的對照腳本只在這次對話的暫存資料夾；要重做就用 `tools/profile_lua.py --userdb --sessions 20`，改之前的版本用 `git show HEAD:` 取出方案檔和 `asus_shared.lua`、`asus_symbols.lua` 放進 `profile()` 的 `schema_text`／`extra_files`。
 - 先顯示按鍵模式 `su3xx`、Backspace 兩次、Enter 送出「你」［真實程式：記事本，使用者，2026-11-16］；Caps Lock 開著打 `su3cl3` 得到「你好」［真實程式：記事本，使用者，2026-11-28］。
 
