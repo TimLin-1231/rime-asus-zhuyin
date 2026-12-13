@@ -131,6 +131,10 @@ def main() -> int:
     # own line is provoked on purpose (the bug is put back), nothing else is.
     errors = error_lines()
     check("the guard reports itself in the log", any(GUARD_LINE.match(line) for line in errors), shown(errors))
+    counts = [int(m[1]) for line in errors if GUARD_LINE.match(line)
+              if (m := re.search(r"\((\d+) for this key\)", line))]
+    check("unchanged input stops within 25 rewind attempts on one key",
+          bool(counts) and max(counts) <= 25, repr(counts))
     other = [line for line in errors if not GUARD_LINE.match(line)]
     check("the bug's session logs no error line but the guard's", not other, shown(other))
 

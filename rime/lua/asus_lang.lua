@@ -1409,6 +1409,10 @@ local GUARD_REWINDS, GUARD_SECONDS = 300, 1.0
 -- calls key_tick() once for every key pressed, and no key needs
 -- GUARD_PER_KEY rewinds (moving the editing cursor, the most, takes a few).
 local GUARD_PER_KEY = 100
+-- Rebuilding the same input 101 times on a single key took 2.5 s in the
+-- injected loop. Give unchanged input a smaller budget, while keeping the
+-- original backstop for processors that rewrite the input during a key.
+local GUARD_SAME_INPUT = 24
 local key_serial = 0  -- one Lua state per process, keys arrive one at a time
 
 local function key_tick()
@@ -1422,14 +1426,19 @@ local function guard_tripped(env, input)
   -- Windows / with rime_api.get_time_ms, else CPU time, which a busy loop
   -- spends at the same rate.)
   local now = fast_ms() / 1000
+  if env.guard_key ~= key_serial or env.guard_input ~= input then
+    env.guard_repeats = 0
+  end
   if env.guard_input ~= input or now - env.guard_since > GUARD_SECONDS then
     env.guard_input, env.guard_since, env.guard_count, env.guard_off = input, now, 0, env.guard_off
         and env.guard_input == input
   end
   if env.guard_key ~= key_serial then env.guard_key, env.guard_key_count = key_serial, 0 end
+  env.guard_repeats = env.guard_repeats + 1
   env.guard_count = env.guard_count + 1
   env.guard_key_count = env.guard_key_count + 1
-  if (env.guard_count > GUARD_REWINDS or env.guard_key_count > GUARD_PER_KEY) and not env.guard_off then
+  if (env.guard_count > GUARD_REWINDS or env.guard_key_count > GUARD_PER_KEY
+      or env.guard_repeats > GUARD_SAME_INPUT) and not env.guard_off then
     env.guard_off = true
     log.error(string.format("asus_lang.lua: segmentation of %d keys did not settle after %d rewinds"
       .. " (%d for this key); using the stock segmentation for this input",
