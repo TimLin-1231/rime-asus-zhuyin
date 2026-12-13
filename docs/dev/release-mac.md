@@ -24,7 +24,7 @@
 ## 更新資訊
 
 11. 下載 Release 的兩個 appcast，各自把 `<description>` 換成繁體中文、寫給使用者看的說明；`pubDate` 用正確的時區。EdDSA 簽章簽的是下載的檔案，不是 XML，所以改說明不影響簽章。
-12. 核對兩個 appcast 的 `length` 和 `daohui:sha256` 等於下載下來的 zip／pkg。
+12. 在含有兩個 XML、ZIP 和 PKG 的下載目錄執行離線檢查，例如從專案根目錄跑 `python tools/verify_mac_update.py 1.1.2.30 D:/src/daohui-release-1.1.2.30`（需要 cryptography）。工具會核對兩個 appcast 的版本、網址、長度、SHA-256 和 Sparkle Ed25519 簽章，並比對 ZIP 裡的公鑰與更新來源。公鑰固定採用 1.1.2.29 已發佈的值，金鑰輪替要另外驗證舊版升級路徑。
 13. 複製到這個 repo：`update/appcast-macos-app.xml`（zip，1.1.2.21 以後的 App 讀這個，也是 `install/mac.sh` 用的）和 `update/appcast-macos.xml`（pkg，1.1.2.20 以前的版本和島輝設定讀這個）。兩個都要更新。
 14. 在 `main` 提交，`git fetch` 再 rebase，推送。
 15. 確認線上：`curl -s https://raw.githubusercontent.com/TimLin-1231/rime-asus-zhuyin/main/update/appcast-macos-app.xml` 最上面一項是新版本；`gh run list --repo TimLin-1231/rime-asus-zhuyin --workflow install-mac.yml` 最新一次是 success（它在 GitHub 的 Mac 上實際跑一行安裝）。
