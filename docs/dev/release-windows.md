@@ -15,7 +15,7 @@
 6. 資料：`python tools\package_daohui_data.py`（建置並自動 `--check`），再 `python tools\package_daohui_data.py --smoke`。輸出在 `D:\src\daohui\output\data_daohui`。兩個都要成功。
 7. 設定程式有改過時：在 `app/daohui-settings/src-tauri` 用 `CARGO_TARGET_DIR=D:\.rime-harness\cargo-target\daohui-settings` 執行 `cargo tauri build --no-bundle`，把產生的 exe 複製成 `D:\src\daohui\output\DaoHuiSettings.exe`。
 8. 安裝檔（Git Bash）：`DAOHUI_BUILD=<n> cmd //c "D:\src\daohui\build_daohui.bat" installer`。要用完整路徑。產出 `D:\src\daohui\output\archives\daohui-0.17.4.<n>-installer.exe`。
-9. 確認版本：`DaoHuiServer.exe` 裡有 UTF-16 的 `0.17.4.<n>`。再跑 `D:\src\daohui\test\TestCrashFilter\run.bat`（用剛編好的 `daohuix64.dll`，不安裝任何東西）：要印出 `PASSED`。
+9. 確認版本：`DaoHuiServer.exe` 裡有 UTF-16 的 `0.17.4.<n>`。再跑 `D:\src\daohui\test\TestCrashFilter\run.bat`（用剛編好的 `daohuix64.dll`）和 `D:\src\daohui\test\TestDeadSession\run.bat`（用剛編好的程式庫、真的 `rime.dll` 和第 6 步的資料）：都要印出 `PASSED`。兩個都不安裝、不碰正在使用的輸入法。
 10. 掃毒：用 Defender 的 `MpCmdRun.exe -Scan -ScanType 3 -File <安裝檔> -DisableRemediation`。0.17.4.14 曾被誤判成木馬；被判有毒就**不要發佈**，告訴使用者。
 11. 算 SHA-256 和大小，**一個指令一個指令跑並看結束碼**（曾經有串起來的指令在 `sha256sum` 失敗後照樣發佈下去）。
 12. 把安裝檔另外複製一份叫 `DaoHui-Setup.exe`（位元組完全相同）。README 的下載連結是 `releases/latest/download/DaoHui-Setup.exe`，少了它新使用者就下載不到。

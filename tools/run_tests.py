@@ -57,6 +57,9 @@ MODES = {"default": None, "raw_keys": "1"}
 # (or pass) by accident.
 ALONE = {"test_assist.py", "test_lua_heap.py", "test_raw_keys.py", "test_stage1.py", "test_stage14.py",
          "test_stage6.py", "test_stage9.py", "test_tab.py"}
+# The time limit only ends a hung test. Below normal priority, on a computer
+# whose processors are all taken, 8 s became 600 (test_backup.py, 2026-12-22).
+BACKGROUND_PATIENCE = 4
 
 # -- process tree control (job object, kill on close) ---------------------------
 k32 = C.WinDLL("kernel32", use_last_error=True)
@@ -230,7 +233,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("files", nargs="*", help="only these test files (default: every tracked tests/test_*.py)")
     ap.add_argument("--both", action="store_true", help=f"also run every file with {RAW_KEYS_ENV}=1")
-    ap.add_argument("--timeout", type=float, default=600, help="seconds per file (default 600)")
+    ap.add_argument("--timeout", type=float, default=600,
+                    help="seconds per file (default 600; four times that for the files run side by side)")
     ap.add_argument("--jobs", type=int, default=max(1, min(4, (os.cpu_count() or 4) // 4)),
                     help="files run side by side (default %(default)s; 1: one at a time)")
     ap.add_argument("--list-from", type=Path, default=ROOT,
@@ -322,7 +326,8 @@ def main() -> int:
             return [{"file": test.relative_to(ROOT).as_posix(), "mode": mode, "status": "FAIL", "exit": None,
                      "wall_s": 0, "summary": "file missing", "fail_lines": [], "log_error_lines": 0}
                     for mode in modes]
-        return [run_one(test, mode, args.timeout, run_dir, tmp_root, background) for mode in modes]
+        limit = args.timeout * (BACKGROUND_PATIENCE if background else 1)
+        return [run_one(test, mode, limit, run_dir, tmp_root, background) for mode in modes]
 
     def done(test: Path, rs: list[dict]) -> None:
         for r in rs:
