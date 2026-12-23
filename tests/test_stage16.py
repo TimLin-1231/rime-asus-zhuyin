@@ -17,7 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT))
-from rime_harness import SHIFT_MASK, open_rime  # noqa: E402
+from rime_harness import ERROR_LINE, SHIFT_MASK, open_rime  # noqa: E402
 from assist.bridge import Bridge  # noqa: E402
 from assist.llm import _phrase  # noqa: E402
 
@@ -184,7 +184,7 @@ def main() -> int:
     r.close()
     lua_errors = [line for f in r.log_dir.glob("*.log*")
                   for line in f.read_text(encoding="utf-8", errors="replace").splitlines()
-                  if line.startswith("E") and "lua" in line.lower()]
+                  if ERROR_LINE.match(line) and "lua" in line.lower()]
     check("no Lua runtime errors in librime log", not lua_errors, lua_errors[0] if lua_errors else "")
     width = max(len(n) for n, _, _ in RESULTS)
     failed = 0

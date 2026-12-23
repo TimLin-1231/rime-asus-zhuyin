@@ -30,8 +30,7 @@ local function init(env)
   local p = env.engine.schema.config:get_bool("asus_tw/prefer")
   env.prefer = (p == nil) or p
   if env.enabled and cc == nil then
-    local ok, c = pcall(Opencc, "asus_tw.json")
-    cc = ok and c or false
+    cc = require("asus_shared").open_cc("asus_tw.json")
   end
 end
 

@@ -288,7 +288,7 @@ def verify(backup: Path) -> dict:
 
 def verify_worker(backup: Path) -> int:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from rime_harness import Rime, stage_user_dir
+    from rime_harness import ERROR_LINE, Rime, stage_user_dir
     user = stage_user_dir("backup-verify", "project", False, (),
                           {"asus_zhuyin.custom.yaml": CHECK_PATCH, "lua/asus_backup_check.lua": CHECK_LUA})
     dbs = sorted(p for p in (backup / "rime").glob("*.userdb") if p.is_dir())
@@ -313,10 +313,10 @@ def verify_worker(backup: Path) -> int:
         m = re.match(r"^(\S) (\d+)$", line)
         if m:
             counts[m.group(1)] = int(m.group(2))
-    for f in rime.log_dir.glob("*ERROR*"):
+    for f in rime.log_dir.glob("*.log*"):
         for line in f.read_text(encoding="utf-8", errors="replace").splitlines():
             low = line.lower()
-            if line.startswith("E") and ("db" in low or "lua" in low):
+            if ERROR_LINE.match(line) and ("db" in low or "lua" in low) and line[:200] not in errors:
                 errors.append(line[:200])
     sys.stdout.write("\n" + json.dumps({"ok": not errors, "errors": errors[:5], "asus_learn": counts}) + "\n")
     return 0

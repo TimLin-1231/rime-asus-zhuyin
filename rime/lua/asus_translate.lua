@@ -4,17 +4,23 @@
 --   asus_lang*translator, asus_typo*translator, asus_edit*translator
 -- (each still lives in its own file and works as before).
 --
--- Why one: the librime-lua inside the rime.dll that DaoHui ships for Windows
--- (librime 1.13.1, the same as Weasel 0.17.4) runs a FULL Lua garbage
+-- Why one: the librime-lua of librime up to 1.16 (DaoHui for Windows until
+-- 0.17.4.23, for Mac until 1.1.2.34) runs a FULL Lua garbage
 -- collection whenever a LuaTranslation is destroyed. Every Lua translator
 -- makes one for each segment it is asked about, with candidates or without:
 -- six translators were six full collections per key and twenty on Enter. A
 -- full collection walks the whole Lua heap, which grows with every session
 -- the server keeps (one per application): with the learned data and eight
 -- extra sessions, 6 of the 8.4 ms of a key and 16 of the 17 ms of Enter were
--- these collections (tools/profile_lua.py, 2026-12-11). librime-lua has
--- since made it one full collection in 256 (ec52e48, May 2026); until the
--- bundled one has that, one translator here means one collection per key.
+-- these collections (tools/profile_lua.py, 2026-12-11). One translator here
+-- means one collection per key there.
+--
+-- Since ec52e48 (librime 1.17) it is one full collection in 256, and small
+-- steps that do not keep up: 19 MB of garbage piled up and then some key
+-- waited 100-200 ms for all of it. So each commit collects (2026-12-23,
+-- librime 1.19.0: keys over 50 ms 53 -> 3 of 5,041). Waiting until the heap
+-- has doubled does not work: objects with finalizers are only freed by the
+-- next collection, so what one collection leaves is no measure.
 --
 -- Each part keeps its own env ({engine, name_space}) with its own init and
 -- fini, as a separate translator had. For each segment every part is started
@@ -48,9 +54,21 @@ local function warn(msg)
   if log and log.error then log.error("asus_translate.lua: " .. msg) end
 end
 
+-- librime 1.17 or newer: its librime-lua leaves garbage behind.
+local function piles_up()
+  local ok, v = pcall(function() return rime_api.get_rime_version() end)
+  local major, minor = tostring(ok and v or ""):match("^(%d+)%.(%d+)")
+  if not major then return false end
+  major, minor = tonumber(major), tonumber(minor)
+  return major > 1 or (major == 1 and minor >= 17)
+end
+
 local M = {}
 
 function M.init(env)
+  if piles_up() then
+    env.commit_conn = env.engine.context.commit_notifier:connect(function() collectgarbage() end)
+  end
   env.parts = {}
   for _, spec in ipairs(PARTS) do
     local name = spec[1] .. (spec[2] and ("*" .. spec[2]) or "")
@@ -86,6 +104,7 @@ function M.init(env)
 end
 
 function M.fini(env)
+  if env.commit_conn then env.commit_conn:disconnect() end
   for _, part in ipairs(env.parts or {}) do
     if part.fini then
       local ok, err = pcall(part.fini, part.env)

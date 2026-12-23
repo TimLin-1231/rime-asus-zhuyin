@@ -12,12 +12,16 @@ and keys took 100-400 ms. So:
   the 4 most recently used sessions only);
 * closing sessions gives their heap back.
 
+Newer librime-lua (librime 1.17+) leaves its garbage for one long collection
+in 256 translations instead: there each commit must collect.
+
 Measured with tools/profile_lua.py (its rime.lua shim counts collection
 cycles and reports the heap after full collections), on the dev sets.
 
 LUA_HEAP_MUTANT=translators stages the six translators again,
 LUA_HEAP_MUTANT=caches lets every session keep its caches,
-LUA_HEAP_MUTANT=leak keeps a closed session's state, and
+LUA_HEAP_MUTANT=leak keeps a closed session's state,
+LUA_HEAP_MUTANT=nocollect does not collect on commit (librime 1.17+), and
 LUA_HEAP_MUTANT=twoparts gives every segment a shortcut candidate (two parts
 of the merged translator answer at once), to show that the checks fail when
 they should.
@@ -78,6 +82,10 @@ def mutated() -> tuple[str | None, dict[str, str]]:
         new, n = re.subn(r"local list = env\.map\[input\]\n", 'local list = env.map[input] or { "x" }\n', text)
         assert n == 1, "LUA_HEAP_MUTANT=twoparts: text to change not found"
         return None, {"lua/asus_shortcuts.lua": new}
+    if mutant == "nocollect":
+        text = (ROOT / "rime" / "lua" / "asus_translate.lua").read_text(encoding="utf-8").replace("\r\n", "\n")
+        assert text.count("function() collectgarbage() end") == 1, "LUA_HEAP_MUTANT=nocollect: text not found"
+        return None, {"lua/asus_translate.lua": text.replace("function() collectgarbage() end", "function() end")}
     if mutant in ("caches", "leak"):
         shared = (ROOT / "rime" / "lua" / "asus_shared.lua").read_text(encoding="utf-8").replace("\r\n", "\n")
         if mutant == "caches":
@@ -119,6 +127,9 @@ def main() -> int:
           typing["gc_cycles_per_key"] <= TYPING_GC_PER_KEY, f"{typing['gc_cycles_per_key']:.2f}")
     check(f"Enter: at most {ENTER_GC_PER_KEY} full Lua collections",
           enter["gc_cycles_per_key"] <= ENTER_GC_PER_KEY, f"{enter['gc_cycles_per_key']:.2f}")
+    if tuple(int(x) for x in r["version"].split(".")[:2]) >= (1, 17):
+        check("a commit collects the garbage that this librime-lua leaves", enter["gc_cycles_per_key"] >= 0.95,
+              f"{enter['gc_cycles_per_key']:.2f} collections per commit")
     one, many = heap.get("1 session"), heap.get(f"{1 + SESSIONS} sessions")
     before, after = heap.get("before churn"), heap.get("after churn")
     check("the shim reported the heap", None not in (one, many, before, after), repr(heap))

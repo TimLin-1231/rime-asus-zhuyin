@@ -224,22 +224,26 @@ SESSIONS_WARN = 80
 
 def engine_counts(log: Path) -> tuple[int, int, str]:
     """(alive at the end, peak, time of the peak) of librime engines (one per
-    session, plus one per schema switch) in a librime INFO log."""
+    session, plus one per schema switch) in a librime INFO log, glog's
+    ("I20261211 02:28:10.6 1 engine.cc:72] ...") or that of librime 1.18+
+    ("[2026-12-11 02:28:10.643] [rime.daohui] [info] [engine.cc:80] ...")."""
     alive = peak = 0
     peak_at = ""
     for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
-        if "engine.cc:72] starting engine" in line:
+        if "] starting engine" in line:
             alive += 1
             if alive > peak:
-                peak, peak_at = alive, line[10:15]
-        elif "engine.cc:96] engine disposed" in line:
+                peak, peak_at = alive, line[12:17] if line.startswith("[") else line[10:15]
+        elif "] engine disposed" in line:
             alive -= 1
     return alive, peak, peak_at
 
 
 def check_sessions() -> None:
     d = server_log_dir()
-    logs = sorted(d.glob("rime.daohui.*.INFO.*.log"), key=lambda p: p.stat().st_mtime) if d else []
+    # glog: rime.daohui.<...>.INFO.<date>.<pid>.log; librime 1.18+: rime.daohui.<date>.<pid>.INFO.log
+    logs = sorted((p for p in d.glob("rime.daohui.*.log") if ".INFO." in p.name.upper()),
+                  key=lambda p: p.stat().st_mtime) if d else []
     logs = [p for p in logs if p.stat().st_size > 0]
     if not logs:
         report("OK", "伺服器 session 數", "還沒有紀錄（伺服器啟動後的紀錄要等一陣子才寫出）")

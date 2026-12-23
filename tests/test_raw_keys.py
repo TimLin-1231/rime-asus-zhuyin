@@ -21,7 +21,7 @@ from pathlib import Path
 
 # Ensure tools directory is accessible for rime_harness and zhuyin
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from rime_harness import CONTROL_MASK, SHIFT_MASK, Snapshot, open_rime  # noqa: E402
+from rime_harness import CONTROL_MASK, ERROR_LINE, SHIFT_MASK, Snapshot, open_rime  # noqa: E402
 from zhuyin import reading_keys  # noqa: E402
 
 RESULTS: list[tuple[str, str, bool, str]] = []  # (tier, test_name, ok, detail)
@@ -884,7 +884,7 @@ def main() -> int:
         line
         for f in r.log_dir.glob("*.log*")
         for line in f.read_text(encoding="utf-8", errors="replace").splitlines()
-        if line.startswith("E") and "lua" in line.lower()
+        if ERROR_LINE.match(line) and "lua" in line.lower()
     ]
     check(
         "Tier 4",

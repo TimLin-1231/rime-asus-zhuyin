@@ -6,7 +6,9 @@
 -- Configured in the user folder's installation.yaml, with Rime's own keys:
 --   sync_dir: <folder>         without it nothing happens at all: no file is
 --                              read from or written to any sync folder and
---                              no tombstone is recorded
+--                              no tombstone is recorded. <user dir>/sync
+--                              counts as not set: librime 1.18+ writes that
+--                              default into every installation.yaml
 --   installation_id: <id>      this device's folder name (letters, digits, - _ .)
 --
 -- Files:
@@ -157,9 +159,16 @@ local function installation()
   return out
 end
 
+-- A path to compare: one kind of slash, none at the end, one case on Windows.
+local function norm(p)
+  p = p:gsub("\\", "/"):gsub("/+$", "")
+  return package.config:sub(1, 1) == "\\" and p:lower() or p
+end
+
 local function configure()
   local inst = installation()
   local dir, id = inst.sync_dir, inst.installation_id
+  if dir and norm(dir) == norm(join(rime_api.get_user_data_dir(), "sync")) then dir = nil end
   if not dir or not id or not id:match(ID) then
     cfg = nil
     return

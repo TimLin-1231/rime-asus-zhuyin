@@ -46,19 +46,24 @@ function M.bump_epoch()
   db_epoch = db_epoch + 1
 end
 
+-- Opens opencc/<name>; false if it cannot. OpenCC 1.4 (librime 1.19) reads a
+-- table at the first lookup, not when it is opened: the first key that needed
+-- asus_en_fix waited 455 ms. So look something up here, while a session
+-- starts (the callers are init functions).
+function M.open_cc(name)
+  local ok, cc = pcall(Opencc, name)
+  if not (ok and cc) then return false end
+  pcall(cc.convert_word, cc, "a")
+  return cc
+end
+
 function M.t2tw()
-  if t2tw_cc == nil then
-    local ok, cc = pcall(Opencc, "t2tw.json")
-    t2tw_cc = ok and cc or false
-  end
+  if t2tw_cc == nil then t2tw_cc = M.open_cc("t2tw.json") end
   return t2tw_cc or nil
 end
 
 function M.seg_cc()
-  if seg_cc == nil then
-    local ok, cc = pcall(Opencc, "asus_seg.json")
-    seg_cc = ok and cc or false
-  end
+  if seg_cc == nil then seg_cc = M.open_cc("asus_seg.json") end
   return seg_cc or nil
 end
 

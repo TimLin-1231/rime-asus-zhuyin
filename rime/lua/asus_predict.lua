@@ -39,16 +39,11 @@ local SHOW = 3         -- predictions offered
 local next_cc, word_cc
 local shared = require("asus_shared")
 
-local function open_cc(name)
-  local ok, cc = pcall(Opencc, name)
-  return ok and cc or false
-end
-
 -- Loading the OpenCC text dict takes ~140 ms; done at session start (init)
 -- instead of on the first keystroke that needs it, which was a visible hitch.
 local function load_next()
-  if next_cc == nil then next_cc = open_cc("asus_next.json") end
-  if word_cc == nil then word_cc = open_cc("asus_next_word.json") end
+  if next_cc == nil then next_cc = shared.open_cc("asus_next.json") end
+  if word_cc == nil then word_cc = shared.open_cc("asus_next_word.json") end
 end
 
 local function lookup(key)

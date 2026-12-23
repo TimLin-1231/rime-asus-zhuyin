@@ -25,6 +25,10 @@ Like the user's own config, raw_keys is on unless --no-raw-keys.
 server keeps one session per application window (15 to 143 at once on the
 user's computer), and every one of them is on the Lua heap.
 
+Two clocks: "ms" is what the user waits; "CPU" is the processor time this
+thread really used (cpu_clock()), which other programs on a busy computer
+hardly change. Compare versions by CPU. The slowest keys are listed with both.
+
 Drives librime: run it with a timeout (see CLAUDE.md). tests/test_lua_heap.py
 uses profile() for its checks.
 """
@@ -80,6 +84,36 @@ def shim_text(schema_text: str, ballast_mb: int = 0, gc_mode: str | None = None)
 def pct(xs: list[float], p: float) -> float:
     xs = sorted(xs)
     return xs[min(len(xs) - 1, int(p / 100 * len(xs)))] if xs else 0.0
+
+
+def cpu_clock():
+    """A function returning the CPU milliseconds this thread has used.
+
+    time.thread_time() moves in steps of 15.6 ms on Windows, too coarse for a
+    key, so there it is QueryThreadCycleTime, scaled by a short spin."""
+    if sys.platform != "win32":
+        return lambda: time.thread_time() * 1000
+    import ctypes as C
+    k32 = C.WinDLL("kernel32")
+    k32.GetCurrentThread.restype = C.c_void_p
+    k32.QueryThreadCycleTime.argtypes = [C.c_void_p, C.POINTER(C.c_uint64)]
+    me, value = k32.GetCurrentThread(), C.c_uint64()
+
+    def cycles() -> int:
+        k32.QueryThreadCycleTime(me, C.byref(value))
+        return value.value
+
+    t0, c0 = time.thread_time(), cycles()
+    while time.thread_time() - t0 < 1.0:
+        sum(range(20000))
+    per_ms = (cycles() - c0) / ((time.thread_time() - t0) * 1000)
+    return lambda: cycles() / per_ms
+
+
+def summary(xs: list[float]) -> dict:
+    return {"n": len(xs), "total_ms": sum(xs), "mean": statistics.mean(xs),
+            "p50": pct(xs, 50), "p95": pct(xs, 95), "p99": pct(xs, 99), "max": max(xs),
+            "over_ms": {str(ms): sum(x >= ms for x in xs) for ms in (10, 20, 50, 100)}}
 
 
 def ascii_dir(name: str) -> Path:
@@ -139,7 +173,8 @@ def profile(cases: list[tuple[str, str]], name: str = "profile", *, sessions: in
             repeat: int = 1, warmup: int = 40, session_inputs: int = 5, churn: int = 0,
             extra_files: dict[str, str] | None = None, say=print) -> dict:
     """Type `cases` (keys, _) in a staged test double and return the numbers:
-    {"typing"/"enter": {n, mean, p50, p95, p99, max, total_ms, gc_cycles_per_key},
+    {"typing"/"enter": {n, mean, p50, p95, p99, max, total_ms, over_ms, gc_cycles_per_key,
+                        "cpu": {the same, in CPU time}}, "slowest": [[phase, input, key, CPU ms, ms]],
      "heap_kb": {label: KB}, "init_kb": {component: (KB, sessions)},
      "components": {...}, "rounds": {...}, "meta": {...}}.
     schema_text: stage this instead of rime/asus_zhuyin.schema.yaml.
@@ -174,17 +209,25 @@ def profile(cases: list[tuple[str, str]], name: str = "profile", *, sessions: in
     if dump.exists():
         dump.unlink()
 
-    def type_input(keys: str, timed: list[float] | None = None) -> None:
-        rime.clear()
-        for ch in keys:
-            t = time.perf_counter()
-            rime.key(ch, SHIFT_MASK if ch.isupper() else 0)
-            rime.snapshot()
-            if timed is not None:
-                timed.append((time.perf_counter() - t) * 1000)
-
+    cpu = cpu_clock()
     typing: list[float] = []
     enters: list[float] = []
+    typing_cpu: list[float] = []
+    enters_cpu: list[float] = []
+    keys_timed: list[tuple] = []  # (phase, input number, key number, CPU ms, ms)
+
+    def type_input(keys: str, number: int | None = None) -> None:
+        """number: the input's number in the measured pass, None: not measured."""
+        rime.clear()
+        for i, ch in enumerate(keys):
+            t, c = time.perf_counter(), cpu()
+            rime.key(ch, SHIFT_MASK if ch.isupper() else 0)
+            rime.snapshot()
+            if number is not None:
+                typing_cpu.append(cpu() - c)
+                typing.append((time.perf_counter() - t) * 1000)
+                keys_timed.append(("typing", number, i, typing_cpu[-1], typing[-1]))
+
     # A first pass that is not measured: dictionaries, the language model
     # and the Lua caches warm up (the server runs for days).
     rime.set_property("_prof_phase", "warmup")
@@ -225,16 +268,18 @@ def profile(cases: list[tuple[str, str]], name: str = "profile", *, sessions: in
     if extra_sessions:
         rime.set_property("_prof_heap", f"{1 + len(extra_sessions)} sessions")
     rime.set_property("_prof_reset", "1")
-    for _ in range(repeat):
-        for keys, _ in cases:
+    for rep in range(repeat):
+        for number, (keys, _) in enumerate(cases, rep * len(cases)):
             rime.set_property("_prof_phase", "type")
-            type_input(keys, typing)
+            type_input(keys, number)
             if rime.snapshot().composing:
                 rime.set_property("_prof_phase", "enter")
-                t = time.perf_counter()
+                t, c = time.perf_counter(), cpu()
                 rime.key("Return")
                 rime.snapshot()
+                enters_cpu.append(cpu() - c)
                 enters.append((time.perf_counter() - t) * 1000)
+                keys_timed.append(("enter", number, len(keys), enters_cpu[-1], enters[-1]))
     rime.set_property("_prof_phase", "close")  # (not Enter's cost)
     if extra_sessions:
         rime.set_property("_prof_heap", "before closing the extra sessions")
@@ -244,12 +289,11 @@ def profile(cases: list[tuple[str, str]], name: str = "profile", *, sessions: in
     rime.set_property("_prof_dump", str(dump))
     rime.close()
 
-    result: dict = {"typing": {}, "enter": {}, "components": {}}
-    for label, xs in (("typing", typing), ("enter", enters)):
+    result: dict = {"typing": {}, "enter": {}, "components": {}, "version": rime.version}
+    for label, xs, cs in (("typing", typing, typing_cpu), ("enter", enters, enters_cpu)):
         if xs:
-            result[label] = {"n": len(xs), "total_ms": sum(xs), "mean": statistics.mean(xs),
-                             "p50": pct(xs, 50), "p95": pct(xs, 95), "p99": pct(xs, 99), "max": max(xs),
-                             "over_ms": {str(ms): sum(x >= ms for x in xs) for ms in (10, 20, 50, 100)}}
+            result[label] = {**summary(xs), "cpu": summary(cs)}
+    result["slowest"] = [list(k) for k in sorted(keys_timed, key=lambda k: -k[3])[:8]]
     if not shim:
         return result
     if not dump.exists():
@@ -281,6 +325,12 @@ def report(result: dict) -> None:
             over = ", ".join(f">={ms} ms: {n}" for ms, n in r.get("over_ms", {}).items())
             print(f"{label}: n={r['n']} mean={r['mean']:.2f} p50={r['p50']:.2f} p95={r['p95']:.2f} "
                   f"p99={r['p99']:.2f} max={r['max']:.1f} ms{gc}; keys {over}")
+            c = r["cpu"]
+            print(f"  CPU: mean={c['mean']:.2f} p50={c['p50']:.2f} p95={c['p95']:.2f} p99={c['p99']:.2f} "
+                  f"max={c['max']:.1f} ms; keys " + ", ".join(f">={ms} ms: {n}" for ms, n in c["over_ms"].items()))
+    if result.get("slowest"):
+        print("slowest by CPU: " + "; ".join(f"{ph} input {i} key {k}: {c:.0f} ms CPU, {w:.0f} ms"
+                                             for ph, i, k, c, w in result["slowest"][:5]))
     for k, v in result.get("meta", {}).items():
         print(f"  {k}: {v}")
     for label, kb in result.get("heap_kb", {}).items():

@@ -148,8 +148,23 @@ pub fn parse_installation(text: Option<&str>) -> Installation {
     Installation { exists: text.is_some(), sync_dir: get(KEY_SYNC_DIR), installation_id: get(KEY_INSTALLATION_ID) }
 }
 
+/// A path to compare: one kind of slash, none at the end, one case on Windows.
+fn comparable(path: &str) -> String {
+    let s = path.replace('\\', "/");
+    let s = s.trim_end_matches('/');
+    if cfg!(target_os = "windows") { s.to_ascii_lowercase() } else { s.to_string() }
+}
+
+/// `sync_dir` is None also when it is `<user dir>/sync`: librime 1.18+ writes
+/// that default into every installation.yaml, chosen by nobody
+/// (lua/asus_sync.lua ignores it too).
 pub fn read_installation(user_dir: &Path) -> Result<Installation, String> {
-    Ok(parse_installation(read_text(&user_dir.join(INSTALLATION_FILE))?.as_deref()))
+    let mut i = parse_installation(read_text(&user_dir.join(INSTALLATION_FILE))?.as_deref());
+    let default = comparable(&user_dir.join("sync").display().to_string());
+    if i.sync_dir.as_deref().is_some_and(|d| comparable(d) == default) {
+        i.sync_dir = None;
+    }
+    Ok(i)
 }
 
 /// installation.yaml with `sync_dir` set (None: removed) and an
@@ -962,6 +977,20 @@ mod tests {
             "sync_dir: \"/Users/tim/Library/CloudStorage/GoogleDrive-a@b.c/我的雲端硬碟/DaoHui-sync\"\ninstallation_id: \"mac-air\"\n"
         );
         assert_eq!(parse_installation(None), Installation::default());
+    }
+
+    #[test]
+    fn rimes_default_sync_dir_is_no_choice() {
+        let d = temp("default-sync-dir");
+        let write = |dir: &str| {
+            fs::write(d.join(INSTALLATION_FILE), format!("installation_id: \"x\"\nsync_dir: {}\n", double_quoted(dir))).unwrap();
+            read_installation(&d).unwrap().sync_dir
+        };
+        assert_eq!(write(&d.join("sync").display().to_string()), None);
+        assert_eq!(write(&format!("{}/sync/", d.display())), None);
+        let other = d.join("sync-elsewhere").display().to_string();
+        assert_eq!(write(&other), Some(other.clone()));
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]

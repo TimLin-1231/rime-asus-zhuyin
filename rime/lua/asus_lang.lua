@@ -239,21 +239,15 @@ local function follows_previous(tok)
 end
 
 local function load_english()
-  if english_cc == nil then
-    local ok, cc = pcall(Opencc, "asus_en.json")
-    english_cc = ok and cc or false
-  end
+  if english_cc == nil then english_cc = shared.open_cc("asus_en.json") end
   if prefix_cc == nil then  -- English autocomplete (opencc/asus_en_prefix.json)
-    local ok, cc = pcall(Opencc, "asus_en_prefix.json")
-    prefix_cc = ok and cc or false
+    prefix_cc = shared.open_cc("asus_en_prefix.json")
   end
   if fix_cc == nil then  -- spelling correction (opencc/asus_en_fix.json)
-    local ok, cc = pcall(Opencc, "asus_en_fix.json")
-    fix_cc = ok and cc or false
+    fix_cc = shared.open_cc("asus_en_fix.json")
   end
   if follow_cc == nil then  -- words that follow a word (opencc/asus_en_follow.json)
-    local ok, cc = pcall(Opencc, "asus_en_follow.json")
-    follow_cc = ok and cc or false
+    follow_cc = shared.open_cc("asus_en_follow.json")
   end
 end
 
