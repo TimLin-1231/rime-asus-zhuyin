@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import time
 from pathlib import Path
@@ -16,6 +17,7 @@ from zhuyin import reading_keys  # noqa: E402
 
 RESULTS: list[tuple[str, bool, str]] = []
 NO_LEARN = "patch:\n  asus_learn/enabled: false\n  translator/enable_user_dict: false\n  asus_english/compose: true\n"
+MUTANT = os.environ.get("STAGE14_MUTANT")  # "slower": the last timing check must fail
 NAMED = ("Tab", "BackSpace", "Return", "Escape", "Down")
 
 
@@ -138,13 +140,24 @@ def main() -> int:
     r.set_option("ascii_mode", True)
     words = [a + b + c for a in ("pre", "con", "dis", "un", "re", "in") for b in ("tra", "ver", "mon", "pla", "sti")
              for c in ("tion", "ment", "able", "ing", "ous", "er", "ly", "ness", "al", "ed")]
-    times = []
-    for w in words:
-        t0 = time.perf_counter()
-        r.type(w + " ")
-        r.key("a"); r.clear()
-        times.append((time.perf_counter() - t0) / (len(w) + 2))
-    first, last = sum(times[:50]) / 50 * 1000, sum(times[-50:]) / 50 * 1000
+
+    def cost(block: list[str], done: int = 0) -> float:
+        """Milliseconds of this thread's own CPU time a key takes. Not the time
+        on the clock: that has what other programs take on a busy computer in
+        it (4.7 -> 11.9 ms on 2026-12-23, with nothing changed)."""
+        t0 = time.thread_time()
+        for i, w in enumerate(block, done):
+            r.type(w + " ")
+            r.key("a"); r.clear()
+            if MUTANT == "slower":  # each word costs a little more than the last
+                end = time.thread_time() + i * 0.0005
+                while time.thread_time() < end:
+                    pass
+        return (time.thread_time() - t0) * 1000 / sum(len(w) + 2 for w in block)
+
+    first = cost(words[:50])
+    cost(words[50:-50], 50)
+    last = cost(words[-50:], len(words) - 50)
     check("a key takes as long after 300 words as at the start", last < first * 2 + 1, f"{first:.2f} ms -> {last:.2f} ms")
     r.set_option("ascii_mode", False)
 
