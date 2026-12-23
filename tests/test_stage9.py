@@ -91,6 +91,10 @@ def broken(with_guard: bool) -> dict[str, str]:
     lang = lang.replace(FIX, BUG)
     if not with_guard:
         lang = lang.replace(GUARD, "")
+    if os.environ.get("STAGE9_MUTANT") == "late":  # main()'s first check must fail
+        lang, n = re.subn(r"(local GUARD_(?:SAME_INPUT|PER_KEY) =) \d+", r"\1 30000", lang)
+        lang, m = re.subn(r"(local GUARD_REWINDS, GUARD_SECONDS =) \d+,", r"\1 30000,", lang)
+        assert (n, m) == (2, 1), "asus_lang.lua changed: update this test"
     return {"asus_zhuyin.custom.yaml": NO_LEARN, "lua/asus_lang.lua": lang,
             "lua/asus_edit.lua": edit.replace(EDIT_FIX, EDIT_BUG)}
 
@@ -117,9 +121,13 @@ def main() -> int:
 
     r = open_rime("stage9", extra=broken(with_guard=True))
     r.set_option("prediction", False)
-    t0 = time.perf_counter()
+    # (Until 2026-12-23 this timed the test's own reading table being loaded,
+    # some 2 s, and hardly the keys, 0.2 s. This thread's CPU time: the clock
+    # also counts what other programs take on a busy computer.)
+    keys("的用法")
+    t0 = time.thread_time()
     loop_keys(r)
-    dt = time.perf_counter() - t0
+    dt = time.thread_time() - t0
     s = r.snapshot()
     check("an endless segmentation loop is cut short (under 2 s)", dt < 2.0, f"{dt:.1f} s")
     check("the input is still there afterwards", s.composing and s.input.startswith("API"), f"{s.input!r}")
