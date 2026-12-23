@@ -15,6 +15,28 @@
     <description>島輝輸入法 Windows 版更新</description>
     <language>zh-TW</language>
     <item>
+      <title>島輝 0.17.4.23</title>
+      <pubDate>Wed, 23 Dec 2026 06:52:54 +0000</pubDate>
+      <sparkle:version>0.17.4.23</sparkle:version>
+      <sparkle:shortVersionString>0.17.4.23</sparkle:shortVersionString>
+      <sparkle:releaseNotesLink xml:lang="zh-TW">https://github.com/TimLin-1231/daohui-weasel/releases/tag/v0.17.4.23</sparkle:releaseNotesLink>
+      <description><![CDATA[
+        <ul>
+          <li>電腦很忙的時候，打字比較不會被其他程式拖慢</li>
+          <li>程式當掉或被強制結束之後，輸入法會清掉它留下的資料，不再一直累積</li>
+          <li>修正：別的程式自己當掉時，輸入法會搶走它的錯誤處理（已經開著的程式要重新開啟）</li>
+          <li>島輝設定：學習資料用資料夾連結放到別的磁碟時，也看得到、可以備份和還原</li>
+        </ul>
+      ]]></description>
+      <enclosure url="https://github.com/TimLin-1231/daohui-weasel/releases/download/v0.17.4.23/daohui-0.17.4.23-installer.exe"
+                 sparkle:version="0.17.4.23"
+                 sparkle:os="windows"
+                 sparkle:installerArguments="/S"
+                 length="18533694"
+                 type="application/octet-stream"
+                 daohui:sha256="c5938266ccbae862aa557bd1b3c0d25afb60d728ce53873d4d0d7db2474e7ba3" />
+    </item>
+    <item>
       <title>島輝 0.17.4.22</title>
       <pubDate>Sun, 29 Nov 2026 12:57:00 +0000</pubDate>
       <sparkle:version>0.17.4.22</sparkle:version>
