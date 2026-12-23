@@ -158,7 +158,7 @@ flowchart LR
     REAL["tools/tsf_test.py 等<br/>在真的記事本裡打字"] -.-> TEST
 ```
 
-- **跑測試只用 `tools/run_tests.py`**：清單是 `git ls-files tests/test_*.py`，一次跑一個檔，每個檔有逾時（逾時連子行程一起結束），結果寫進 `.harness/test_runs/`；加 `--both` 再用先顯示按鍵模式跑一輪。「全部通過」要附上那個結果檔，不是對話裡的一句話。
+- **跑測試只用 `tools/run_tests.py`**：清單是 `git ls-files tests/test_*.py`，最多四個檔同時跑，會量時間的檔最後單獨跑，每個檔有逾時（逾時連子行程一起結束），結果寫進 `.harness/test_runs/`；加 `--both` 再用先顯示按鍵模式跑一輪。「全部通過」要附上那個結果檔，不是對話裡的一句話。
 - **`tests/test_infra.py`** 檢查整套設定有沒有完整載入：librime 紀錄裡不能有任何 ERROR／FATAL 行（不只 Lua 的錯，詞典、YAML、OpenCC、語言模型的錯都算），而且需要台灣用詞資料和語言模型的句子要打得出來。其他測試只看行為，資料檔少了一個時常常照樣通過，所以這一個不能省。
 - **`tests/test_control_bytes.py`** 檢查追蹤中的 `.bat`、`.ps1`、`.yaml`、`.lua`、`.py` 沒有控制字元（`start_assist.bat` 曾經因為 heredoc 把 `\a` 變成響鈴字元而壞了一個月）。
 - 測試替身只驅動 `rime.dll`：Windows 前端、行程間通訊、安裝程式、Mac 都不在它看得到的範圍。使用者看得到的行為，要在真的程式裡試過才算完成。

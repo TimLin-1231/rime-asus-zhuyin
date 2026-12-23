@@ -42,7 +42,7 @@ k = ctypes.WinDLL("kernel32")
 k.CreateFileW.restype = ctypes.c_void_p
 h = k.CreateFileW(sys.argv[1], 0x80000000, 0, None, 3, 0x80, None)
 print("held" if h and h != ctypes.c_void_p(-1).value else "failed", flush=True)
-time.sleep(120)
+time.sleep(3600)  # until release(); 120 s ran out on a busy computer
 '''
 
 

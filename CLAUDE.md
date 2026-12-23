@@ -16,7 +16,7 @@
 ## 指令
 
 - Python 用 `C:\Users\User\anaconda3\python.exe`（PATH 上的 `python` 是別的版本）。
-- 跑測試只用 `python tools/run_tests.py`（有逾時、會留下結果檔）。不要自己寫迴圈。
+- 跑測試只用 `python tools/run_tests.py`（有逾時、會留下結果檔；預設四個檔同時跑，會量時間的檔最後單獨跑）。不要自己寫迴圈。
 - 同一個資料夾一次只跑一個 librime 行程；任何驅動 librime 的指令（tests/test_*.py、tools/eval_*.py、rime_harness.py）都要有逾時，逾時要連子行程一起結束。
 - 寫 Python 或設定檔用 Write/Edit，不要用 heredoc（反斜線會被吃掉）。不要用 `sed -i` 或 Python `write_text` 改追蹤中的檔案（會改掉 CRLF）。
 - `.claude/settings.json` 的 hook 會擋下 heredoc 裡的反斜線和沒有逾時的 librime 指令，動到輸入法或鍵盤的指令會先問。被擋就改做法，不要繞過。

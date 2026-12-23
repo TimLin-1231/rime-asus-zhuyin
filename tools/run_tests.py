@@ -1,14 +1,22 @@
-"""Run the test suite: every git-tracked tests/test_*.py, one file at a time.
+"""Run the test suite: every git-tracked tests/test_*.py.
 
     python tools/run_tests.py                    # default mode
     python tools/run_tests.py --both             # and again with RIME_TEST_RAW_KEYS=1
     python tools/run_tests.py tests/test_tab.py  # only the files named
+    python tools/run_tests.py --jobs 1           # one file at a time
 
 Each file runs in its own process tree inside a Windows job object, with a
 timeout (--timeout, seconds) after which the whole tree is killed (TIMEOUT).
 Each run gets a private TEMP, so librime's logs (TEMP/rime.harness/...) of one
 file never mix with another's; the distinct glog ERROR/FATAL lines are
 counted and reported (tests that inject a bug on purpose log some).
+
+--jobs files run side by side (default: a quarter of the processors, at most
+4), below normal priority so that the computer stays usable. That is safe
+because every test file stages user folders of its own (.harness/<name>/user):
+one librime process per folder still holds. The files in ALONE measure time
+or type against a clock; they run after the others, one by one, at normal
+priority. The two modes of a file share its folders and never overlap.
 
 --both runs every file a second time with RIME_TEST_RAW_KEYS=1:
 tools/rime_harness.py then stages asus_lang/raw_keys: true (the product
@@ -37,12 +45,18 @@ import re
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT_DIR = ROOT / ".harness" / "test_runs"
 RAW_KEYS_ENV = "RIME_TEST_RAW_KEYS"
 MODES = {"default": None, "raw_keys": "1"}
+# Tests with a time limit (per key, or of a program they run), a watchdog, or
+# keys that must follow each other quickly: next to other tests they would fail
+# (or pass) by accident.
+ALONE = {"test_assist.py", "test_lua_heap.py", "test_raw_keys.py", "test_stage1.py", "test_stage14.py",
+         "test_stage6.py", "test_stage9.py", "test_tab.py"}
 
 # -- process tree control (job object, kill on close) ---------------------------
 k32 = C.WinDLL("kernel32", use_last_error=True)
@@ -140,7 +154,8 @@ def log_errors(tmp: Path) -> list[str]:
     return list(seen)
 
 
-def run_one(test: Path, mode: str, timeout: float, run_dir: Path, tmp_root: Path) -> dict:
+def run_one(test: Path, mode: str, timeout: float, run_dir: Path, tmp_root: Path,
+            background: bool = False) -> dict:
     stem = test.stem
     log = run_dir / mode / f"{test.name}.log"
     log.parent.mkdir(parents=True, exist_ok=True)
@@ -159,7 +174,8 @@ def run_one(test: Path, mode: str, timeout: float, run_dir: Path, tmp_root: Path
         with open(log, "wb") as f:
             p = subprocess.Popen([sys.executable, "-B", str(test)], cwd=str(ROOT), env=env,
                                  stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                 creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+                                 creationflags=subprocess.CREATE_NEW_PROCESS_GROUP
+                                 | (subprocess.BELOW_NORMAL_PRIORITY_CLASS if background else 0))
             in_job = bool(k32.AssignProcessToJobObject(job, int(p._handle)))
             if not in_job:
                 print(f"run_tests: warning: {test.name} is not in a job object (error {C.get_last_error()}); "
@@ -195,7 +211,7 @@ def run_one(test: Path, mode: str, timeout: float, run_dir: Path, tmp_root: Path
     if status == "PASS" and not counts and not summaries:
         status = "FAIL"
     return {"file": test.relative_to(ROOT).as_posix(), "mode": mode, "status": status, "exit": rc,
-            "in_job": in_job,
+            "in_job": in_job, "alone": not background,
             "wall_s": round(wall, 1), "started": started, "checks": counts,
             "summary": summaries[-1] if summaries else "",
             "fail_lines": [line.strip() for line in lines if FAIL_RE.match(line)][:50],
@@ -215,6 +231,8 @@ def main() -> int:
     ap.add_argument("files", nargs="*", help="only these test files (default: every tracked tests/test_*.py)")
     ap.add_argument("--both", action="store_true", help=f"also run every file with {RAW_KEYS_ENV}=1")
     ap.add_argument("--timeout", type=float, default=600, help="seconds per file (default 600)")
+    ap.add_argument("--jobs", type=int, default=max(1, min(4, (os.cpu_count() or 4) // 4)),
+                    help="files run side by side (default %(default)s; 1: one at a time)")
     ap.add_argument("--list-from", type=Path, default=ROOT,
                     help="git checkout whose tracked files define the suite (default: this one); "
                          "for a copy of the repo that has no .git")
@@ -286,7 +304,7 @@ def main() -> int:
     meta = {"run_id": run_id, "root": str(ROOT), "list_from": str(repo), "commit": commit, "dirty": dirty,
             "tree_hash": tree_hash(repo), "python": sys.executable, "python_version": platform.python_version(),
             "rime_root": rime_root, "rime_dll": dll_path, "rime_dll_sha256": dll_sha, "modes": modes,
-            "timeout_s": args.timeout, "started_utc": utc, "untracked_not_run": untracked, "files": len(tests)}
+            "timeout_s": args.timeout, "jobs": args.jobs, "started_utc": utc, "untracked_not_run": untracked, "files": len(tests)}
     print(f"run_tests: {len(tests)} file(s) x {len(modes)} mode(s), timeout {args.timeout:g} s each; "
           f"commit {commit}{' (dirty)' if dirty else ''}; librime {dll_path or rime_root}")
     results: list[dict] = []
@@ -297,17 +315,35 @@ def main() -> int:
 
     t_all = time.perf_counter()
     width = max((len(t.name) for t in tests), default=10)
-    for mode in modes:
-        for test in tests:
-            if not test.is_file():
-                r = {"file": test.relative_to(ROOT).as_posix(), "mode": mode, "status": "FAIL", "exit": None,
+
+    def run_file(test: Path, background: bool) -> list[dict]:
+        """The file in every mode, one after the other (they share its folders)."""
+        if not test.is_file():
+            return [{"file": test.relative_to(ROOT).as_posix(), "mode": mode, "status": "FAIL", "exit": None,
                      "wall_s": 0, "summary": "file missing", "fail_lines": [], "log_error_lines": 0}
-            else:
-                r = run_one(test, mode, args.timeout, run_dir, tmp_root)
+                    for mode in modes]
+        return [run_one(test, mode, args.timeout, run_dir, tmp_root, background) for mode in modes]
+
+    def done(test: Path, rs: list[dict]) -> None:
+        for r in rs:
             results.append(r)
-            save(False)
-            print(f"{r['status']:<7} {mode:<8} {test.name:<{width}}  {r['summary'] or '-':<16} "
+            print(f"{r['status']:<7} {r['mode']:<8} {test.name:<{width}}  {r['summary'] or '-':<16} "
                   f"{r['wall_s']:>6.1f} s  log errors {r['log_error_lines']}")
+        save(False)
+
+    together = [t for t in tests if t.name not in ALONE] if args.jobs > 1 else []
+    if len(together) > 1:
+        with ThreadPoolExecutor(args.jobs) as pool:
+            futures = {pool.submit(run_file, t, True): t for t in together}
+            for f in as_completed(futures):
+                done(futures[f], f.result())
+    else:
+        together = []
+    for test in tests:
+        if test not in together:
+            done(test, run_file(test, False))
+    order = {t.relative_to(ROOT).as_posix(): i for i, t in enumerate(tests)}
+    results.sort(key=lambda r: (modes.index(r["mode"]), order[r["file"]]))
     meta["wall_s"] = round(time.perf_counter() - t_all, 1)
 
     bad = [r for r in results if r["status"] != "PASS"]

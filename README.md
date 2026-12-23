@@ -96,7 +96,7 @@ flowchart LR
 | `tools/fetch_models.py` | 下載語言模型 `.gram` 和英文詞頻表（不進 git） |
 | `tools/tsf_test.py` | 在真的記事本裡自動打字、切視窗，檢查沒送出的字有沒有保留 |
 | `tests/test_*.py` | 行為測試（追蹤中的每一個都會跑，見「測試」） |
-| `tools/run_tests.py` | 跑全部測試的唯一指令：每個檔有逾時，結果寫進 `.harness/test_runs/` |
+| `tools/run_tests.py` | 跑全部測試的唯一指令：四個檔同時跑（`--jobs`），會量時間的單獨跑；每個檔有逾時，結果寫進 `.harness/test_runs/` |
 | `tools/doctor.py` | 健康檢查（唯讀）：伺服器優先權、兩個伺服器同時在跑、備份、部署、worktree、`gh` 帳號 |
 | `reports/eval_history.jsonl` | 歷次評估結果 |
 | `backups/` | 改動前的完整備份（不進 git） |
@@ -609,7 +609,8 @@ flowchart LR
 python tools\run_tests.py
 ```
 
-- 清單是 `git ls-files tests/test_*.py`：每一個追蹤中的測試檔都會跑，一次一個，每個檔有逾時，逾時連子行程一起結束。新的測試檔要先 `git add` 才會被跑到。
+- 清單是 `git ls-files tests/test_*.py`：每一個追蹤中的測試檔都會跑，每個檔有逾時，逾時連子行程一起結束。新的測試檔要先 `git add` 才會被跑到。
+- 預設最多四個檔同時跑（`--jobs N` 可調，`--jobs 1` 是一次一個），優先權低於一般程式。每個測試檔用自己的使用者資料夾，所以不會互相干擾；有時間限制的檔（`tools/run_tests.py` 裡的 `ALONE`）最後才一個一個單獨跑。新的測試如果會量時間，要把檔名加進 `ALONE`。
 - 結果寫進 `.harness/test_runs/<時間>-<commit>.json`。說「全部通過」時附上那個結果檔的名字。
 - 加 `--both` 會再用「先顯示按鍵」模式（`asus_lang/raw_keys: true`，產品的預設）跑一輪；只跑幾個檔就把檔名接在後面（`python tools\run_tests.py tests\test_tab.py`）。
 - 不要自己寫迴圈一個一個跑：沒有逾時的 librime 卡住時會一直跑下去（曾經跑了 63 小時、寫滿 C 槽）。同一個資料夾一次只跑一個 librime 行程。

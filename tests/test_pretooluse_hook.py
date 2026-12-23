@@ -79,7 +79,7 @@ CASES = [
 
 
 def run_hook(stdin: bytes) -> tuple[int, str]:
-    p = subprocess.run([sys.executable, str(HOOK)], input=stdin, capture_output=True, timeout=30)
+    p = subprocess.run([sys.executable, str(HOOK)], input=stdin, capture_output=True, timeout=120)
     return p.returncode, p.stdout.decode("utf-8")
 
 

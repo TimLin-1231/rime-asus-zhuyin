@@ -483,7 +483,15 @@ def _link_or_copy(src: Path, dst: Path) -> None:
     if not cached.exists() or cached.stat().st_size != st.st_size \
             or cached.stat().st_mtime < st.st_mtime:
         cached.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, cached)
+        # Whole or not at all: another test may be staging the same file.
+        part = cached.with_name(f"{cached.name}.{os.getpid()}.tmp")
+        shutil.copy2(src, part)
+        try:
+            os.replace(part, cached)
+        except OSError:  # the old copy is in use
+            part.unlink(missing_ok=True)
+            shutil.copy2(src, dst)
+            return
     try:
         os.link(cached, dst)
     except OSError:
@@ -542,10 +550,10 @@ def stage_user_dir(name: str, config: str, with_userdb: bool = False,
             # A hard link whose target the live Weasel keeps mapped cannot be
             # deleted; the directory can still be moved out of the way. If even
             # that fails (handle still held, e.g. by a scanner), use a fresh dir.
-            trash.mkdir(parents=True, exist_ok=True)
             try:
+                trash.mkdir(parents=True, exist_ok=True)
                 user.rename(trash / f"{name}-{time.time_ns()}")
-            except PermissionError:
+            except OSError:  # (or another test just emptied the trash)
                 user = HARNESS_DIR / f"{name}-{os.getpid()}" / "user"
                 shutil.rmtree(user, ignore_errors=True)
     user.mkdir(parents=True)

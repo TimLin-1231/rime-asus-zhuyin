@@ -26,7 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import procprio  # noqa: E402
-from rsi import events, feedback, server_log_dir  # noqa: E402
+from rsi import GOOD_DAYS, SLOW_KEYS_WARN, events, feedback, server_log_dir  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 RIME = ROOT / "rime"
@@ -179,7 +179,7 @@ def slow_keys(path: Path, since: dt.datetime, until: dt.datetime | None = None) 
     """Milliseconds (lock wait + handling) of each key request in the slow log
     between since and until (all of them are 100 ms or more)."""
     with path.open(encoding="utf-8", errors="replace") as lines:
-        return [wait + work for t, wait, work in events(lines)
+        return [wait + work for t, wait, work, _ in events(lines)
                 if t >= since and (until is None or t < until)]
 
 
@@ -198,7 +198,15 @@ def check_slow_log() -> None:
                     f"慢鍵累計等鎖 {slow['lock_ms']} ms、處理 {slow['handling_ms']} ms")
     if previous:
         summary += f"。前 24 小時慢鍵 {previous['count']} 個（未記錄總鍵數）"
-    if data["status"] == "warn":
+    known = slow["computed"] + slow["waited"]
+    if known:
+        summary += (f"。知道 CPU 時間的 {known} 個裡，{slow['waited']} 個主要在等，"
+                    f"{slow['computed']} 個主要在算")
+    summary += f"。連續達標 {data['good_days']} 天（每天 {SLOW_KEYS_WARN} 個以下，{GOOD_DAYS} 天結案）"
+    if data["status"] == "warn" and data["cause"] == "waiting":
+        report("WARN", "伺服器慢速紀錄", summary,
+               "慢鍵多半在等（處理器被佔滿、磁碟或視窗執行緒），不是輸入法在算：先看工作管理員的 CPU 是不是滿的、被誰佔用")
+    elif data["status"] == "warn":
         fix = ("先檢查同步、備份等工作是否同時佔用伺服器"
                if slow["lock_ms"] > slow["handling_ms"] else
                "python tools\\profile_lua.py --userdb --sessions 20（看每鍵的完整回收次數與堆積）")
