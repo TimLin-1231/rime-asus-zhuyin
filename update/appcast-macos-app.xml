@@ -7,18 +7,18 @@
     <description>島輝 DaoHui for macOS Appcast 更新頻道</description>
     <language>zh</language>
     <item>
-      <title>島輝 1.1.2.31</title>
-      <description><![CDATA[<p>島輝 1.1.2.31</p><ul><li>減少輸入注音及按下 Enter 時的重複運算，限制多個視窗共用的快取大小。</li><li>中英混打時，遇到相同輸入反覆重新分段，會提早停止重試，保留已輸入的內容。</li><li>更新選詞和下一詞預測，沿用已安裝的語言模型。</li></ul><p><a href="https://github.com/TimLin-1231/daohui-squirrel/releases/tag/v1.1.2.31">完整的更新說明</a></p>]]></description>
+      <title>島輝 1.1.2.34</title>
+      <description><![CDATA[<p>島輝 1.1.2.34</p><ul><li>打字打到一半按 ⌘V，會先送出正在打的字，再貼上。</li><li>修正：打到一半時輸入法被別的程式切走，打好的字不見、選字框留在畫面上。</li><li>修正：在別的程式按過 Caps Lock 之後，下一次按 Caps Lock 沒有反應。</li><li>修正：用遠端桌面操作時，偶爾多出一個「a」。</li><li>修正：選字框沒有翻頁鈕時，點候選字偶爾沒有反應。</li></ul><p><a href="https://github.com/TimLin-1231/daohui-squirrel/releases/tag/v1.1.2.34">完整的更新說明</a></p>]]></description>
       <sparkle:minimumSystemVersion>13.0.0</sparkle:minimumSystemVersion>
-      <pubDate>Sun, 13 Dec 2026 11:37:51 +0000</pubDate>
-      <enclosure url="https://github.com/TimLin-1231/daohui-squirrel/releases/download/v1.1.2.31/DaoHui-1.1.2.31.zip"
-                 sparkle:version="1.1.2.31"
-                 sparkle:shortVersionString="1.1.2.31"
-                 sparkle:edSignature="2z1mJ7E5WEJjyJI/OlaXdV6aM/d+TFJTzMX5jXq0GMntAFhBBrzM3YSDeAUgCEMdbHxH+Aot2DeYMNkSlCy8Aw=="
+      <pubDate>Wed, 23 Dec 2026 06:50:20 +0000</pubDate>
+      <enclosure url="https://github.com/TimLin-1231/daohui-squirrel/releases/download/v1.1.2.34/DaoHui-1.1.2.34.zip"
+                 sparkle:version="1.1.2.34"
+                 sparkle:shortVersionString="1.1.2.34"
+                 sparkle:edSignature="XXtoDgh2kofi/+vvXNeFgE3GHGSVaAbItv5jhXegdvu3B1Fv6MSfeGvSgQzp+vM6mOye3e0F2/xXaVI8ctiXCg=="
                  sparkle:os="macos"
-                 length="27569558"
+                 length="27572774"
                  type="application/octet-stream"
-                 daohui:sha256="2c40dd771eb52fe618dc5e112948022a1c5b6ad33cabd19bef106d7f5354c136"/>
+                 daohui:sha256="68af75bfd363e246a2c52e713e3c998433b2dfb9368797f5084f3c35eebbdb4f"/>
     </item>
   </channel>
 </rss>
