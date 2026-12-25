@@ -1,6 +1,6 @@
 # librime、librime-lua 和前端的眉角
 
-做這個專案時踩過、而且之後還會用到的事實。每一條都是當時實際量到或試出來的；librime 換版本後要重新確認。版本：Windows 是 librime 1.13.1（小狼毫 0.17.4 內附），Mac 是 librime 1.16（鼠鬚管 1.1.2）。
+做這個專案時踩過、而且之後還會用到的事實。每一條都是當時實際量到或試出來的；librime 換版本後要重新確認。版本：Windows 0.17.4.24、Mac 1.1.2.38 起都是 librime 1.19.0；之前 Windows 是 1.13.1（小狼毫 0.17.4 內附）、Mac 是 1.16.0（鼠鬚管 1.1.2）。
 
 ## 方案與設定
 
@@ -14,6 +14,17 @@
 - `default.yaml` 的 `key_binder` 預設有 emacs 式按鍵：Control+v 是 Page_Down（所以組字中的 Ctrl+V 要在 Lua 裡先攔下來）。
 - `terra_pinyin.synced.dict.yaml` 不存在時，詞典編譯會整個失敗：使用者目錄要先有空的 stub。
 
+## 換 librime 版本
+
+- **編譯好的檔案（`build/`）不相容。** prism 的格式 1.13.1 是 3.0、1.16.0 是 4.0、1.19.0 是 5.0，新版不收舊的（紀錄：`Error loading prism for dictionary`），然後每個鍵都原樣送給程式，看起來像輸入法壞了。詞庫檔（userdb）沒有這個問題，兩邊都讀得到。
+- Windows 的伺服器啟動時不會自己重新部署（小狼毫把 `start_maintenance` 放在 `#if 0` 裡），安裝檔只替執行它的帳號部署：同一台電腦的其他帳號、由系統管理員代裝的一般帳號會打不出中文。0.17.4.24 起部署程式在 `build/daohui_engine.txt` 記下 librime 版本，伺服器啟動時看到不一樣就自己部署一次（`D:\src\daohui\include\DeployedEngine.h`）。Mac 每次啟動都呼叫 `start_maintenance(false)`，版本一變就會重編，沒有這個問題。
+- 留著舊 `build/` 的測試資料夾也一樣：`test\TestDeadSession` 在 2026-12-24 就是這樣才發現的（打 `su3cl3` 出來還是 `su3cl3`）。換了 `rime.dll` 先跑 `package_daohui_data.py --smoke`，再跑它。
+- 替身預設載入這台電腦**裝著的**那一版 `rime.dll`。要測另一版用 `RIME_HARNESS_DLL=<rime.dll>`；兩個版本都還有人用的時候，整套測試兩版都要跑。
+- 1.18 起，每次重寫 `installation.yaml` 都會寫入 `sync_dir`（沒設時是 `<使用者目錄>/sync`）：島輝把這個值當成沒設同步。
+- OpenCC 1.4（1.19.0 內附）到第一次查詢才讀表：`asus_shared.lua` 開表時先查一次，不然第一個用到它的鍵要等 0.3 秒。
+- 1.19.0 起所有 session 共用學習的時鐘（上游 7dc0efb，2026-12-09），librime 自己學的字詞比以前早淡掉：教 38 個詞、再打 240 句別的，排第一的 28 → 22 個。島輝學習（預設開）有自己的時鐘，兩版都是 33 個（2026-12-23［替身］）。
+- 1.13.1 每開關一個 session，Lua 堆積多約 3 KB，不在任何 Lua table 裡（引擎裡的）；1.19.0 不會。
+
 ## 斷詞（segmentor）
 
 - segmentor 呼叫後如果結尾在起點或起點之前，librime 的斷詞迴圈就停了：倒回之後要把到呼叫起點為止的每一段都加回去。
@@ -23,7 +34,7 @@
 
 ## Lua 元件
 
-- Windows 內附的 librime-lua 沒有 `rime_api.get_time_ms`；MSVC 的 `os.clock()` 是 rime.dll 載入後的牆上時間（毫秒），2^31 毫秒（24.86 天）之後永遠是 -1；其他平台是 CPU 時間。統一用 `rime/lua/asus_clock.lua`，它在 -1 之後改用 `os.time()`。
+- librime 1.13.1 的 librime-lua 沒有 `rime_api.get_time_ms`（1.16 起有，`asus_clock.lua` 有就用它）；MSVC 的 `os.clock()` 是 rime.dll 載入後的牆上時間（毫秒），2^31 毫秒（24.86 天）之後永遠是 -1；其他平台是 CPU 時間。統一用 `rime/lua/asus_clock.lua`，它在 -1 之後改用 `os.time()`。
 - 每個 Lua 模組都要自己定義 `kAccepted`／`kNoop` 等常數：沒有全域的，少了會出現 `bad argument #1 to '?'`。
 - translator 拿到的 `seg` 是唯讀的；要改提示文字用 `ctx.composition:back()`。
 - filter 會對每一個 segment 的轉換結果各跑一次：不要用 `composition:back()` 決定行為，要看候選自己的 type 和 span。
@@ -32,7 +43,7 @@
 - `Component.Translator(env.engine, "", "script_translator@translator")` 再 `query()` 可以在 Lua 裡另外轉換；句子權重用 `cand:get_genuine():to_phrase().weight`；句子裡的 `DictEntry.commit_count` 永遠是 0。
 - librime-lua 沒辦法替「指定的一段文字」打語言模型分數，所以依前後文判斷的學習只能做到看相鄰字。
 - 大的詞表要放在 OpenCC 字典裡，不要放 Lua table：放 table 每鍵多約 40 ms（見下一條）。
-- Windows 內附的 librime-lua 每次銷毀一個 `LuaTranslation` 就做一次**完整**的 Lua 垃圾回收（`lua_gc(LUA_GCCOLLECT)`），要走過整個 Lua 堆積；自動回收實際上沒在跑，只靠這個（拿掉所有 Lua 翻譯器後，堆積漲到 47 MB、一次回收都沒有）。每個 Lua 翻譯器每查一段就有一次，有沒有出候選都一樣；Lua filter 不會（2026-12-11 用 `tools/profile_lua.py` 數的：拿掉一個 translator 每鍵 6 → 5 次，拿掉 filter 不變；換成 generational 或 incremental 模式都一樣）。所以：Lua 翻譯器只能有一個（`asus_translate.lua`），堆積要小，每個 session 的狀態更要小（伺服器同時留著 15 到 143 個 session，全在同一個 Lua 堆積裡）。多 10 MB 的閒置 table，每鍵從 3.6 ms 變 63 ms。上游 2026-05 的 ec52e48 改成 256 次才一次完整回收（其餘 `gc_step(32)`）：在 nightly 7dc0efb 上量到每鍵回收週期 1.33 → 0.01，但垃圾會累積（完整回收後堆積 7–16 MB），偶爾那一次完整回收要 50–110 ms；generational 更差；送出時自己 `collectgarbage()` 一次最好（2026-12-11，OPEN 表）。librime 1.17.0 有 ec52e48 卻沒有 3d54eac，行程結束時 `lua_close` 會活鎖；1.18.0 在學習之後使用者詞典變慢（原廠方案每鍵 0.7 → 6.2 ms），都不能用。
+- librime 1.13.1 的 librime-lua 每次銷毀一個 `LuaTranslation` 就做一次**完整**的 Lua 垃圾回收（`lua_gc(LUA_GCCOLLECT)`），要走過整個 Lua 堆積；自動回收實際上沒在跑，只靠這個（拿掉所有 Lua 翻譯器後，堆積漲到 47 MB、一次回收都沒有）。每個 Lua 翻譯器每查一段就有一次，有沒有出候選都一樣；Lua filter 不會（2026-12-11 用 `tools/profile_lua.py` 數的：拿掉一個 translator 每鍵 6 → 5 次，拿掉 filter 不變；換成 generational 或 incremental 模式都一樣）。所以：Lua 翻譯器只能有一個（`asus_translate.lua`），堆積要小，每個 session 的狀態更要小（伺服器同時留著 15 到 143 個 session，全在同一個 Lua 堆積裡）。多 10 MB 的閒置 table，每鍵從 3.6 ms 變 63 ms。上游 2026-05 的 ec52e48 改成 256 次才一次完整回收（其餘 `gc_step(32)`）：在 nightly 7dc0efb 上量到每鍵回收週期 1.33 → 0.01，但垃圾會累積（完整回收後堆積 7–16 MB），偶爾那一次完整回收要 50–110 ms；generational 更差；送出時自己 `collectgarbage()` 一次最好（2026-12-11，OPEN 表）。librime 1.17.0 有 ec52e48 卻沒有 3d54eac，行程結束時 `lua_close` 會活鎖；1.18.0 在學習之後使用者詞典變慢（原廠方案每鍵 0.7 → 6.2 ms），都不能用。1.19.0 兩個問題都沒有，0.17.4.24 起用它，送出時的回收在 `asus_translate.lua`；上面關於「每鍵完整回收」的規則仍然要守：Lua 堆積還是整個行程共用一份。
 - librime 1.18 起不用 glog：紀錄行是 `[2026-12-11 02:28:10.643] [程式] [error] [檔:行] 訊息`（等級 info／warning／error／critical），檔名 `<程式>.<yyyymmdd[-hhmmss]>.<pid>.<等級>.log`，另有硬連結 `<程式>.<等級>`。`tools/rime_harness.py` 的 `ERROR_LINE` 兩種都認；`RIME_HARNESS_DLL=<rime.dll>` 讓替身改載別版 librime。
 - Mac 上每個外掛（librime-lua 連同它的 OpenCC、octagram）各有一份自己的 glog，librime 沒有替它們設定紀錄資料夾：Lua 錯誤和缺 OpenCC 表都只印在 stderr（開頭有「Logging before InitGoogleLogging()」），librime 的紀錄檔裡一行都沒有。只看紀錄檔的檢查永遠會過（2026-12-22，GitHub 的 Mac，拿掉 `asus_next_word` 照樣全過）；`package/smoke_daohui_rime` 現在兩邊都看。
 - `tools/profile_lua.py` 量每個 Lua 元件的時間、每鍵完整回收次數、多 session 的堆積；`tests/test_lua_heap.py` 守住上面這幾件事。量「活著的」堆積要一直回收到不再變小：有終結器的物件（librime 給的都是）第一次回收只執行終結器，下一次才還記憶體，它留住的東西再下一次。1.13.1 每個按鍵都在回收，收一次就夠；1.19.0 收一次讀到 2.7–3.8 MB，收到底是 1.5 MB，開關 60 個 session 也不會長（2026-12-23）。
@@ -45,7 +56,7 @@
 - `rime.lua`（使用者目錄）會在任何元件建立前執行一次；`*模組*名稱` 由全域的 `require` 載入，所以可以在 `rime.lua` 裡先把模組包起來（`tools/profile_shim.lua` 就是這樣量時間的）。
 - 建立 session 後再 `select_schema`，元件會建兩次（第一次是預設方案）：每個 session 的 init 跑兩遍。
 - Rime 對空輸入的 segment 也會回報 `is_composing`：前端會因此開一個 TSF 組字，邊顯示小框邊放行按鍵並不安全。
-- `UserDb`（LevelDB）可以用，但查詢的 iterator 可能還活著時不能關掉（會當掉）：開著用到行程結束，iterator 用完 `collectgarbage()`。
+- `UserDb`（LevelDB）可以用，但查詢的 iterator 可能還活著時不能關掉（會當掉）：開著用到行程結束，iterator 用完 `collectgarbage()`。資料庫開著時，iterator 可以跨很多次按鍵留著（`asus_sync.lua` 每次按鍵只做一點），做到一半結束行程也沒事（`tests/test_sync.py`）。
 - Lua 的 `io.open` 可以開具名管道；讀到已關閉的一端時 `f:read("a")` 回傳 nil（所以伺服器送一行、Lua 讀 `"l"`）；只有一個管道實例時連續寫入會掉資料（開 4 個）。
 - 小狼毫把 VK_F24 對應成 0xFFD5、F23 是 0xFFD4（島輝拿來當「答案好了」的按鍵）。
 
@@ -67,6 +78,8 @@
 - 真正被載入的 TSF DLL 是 `C:\Windows\System32\daohui.dll`（x64）和 `SysWOW64`（x86）；`Program Files` 裡的只是安裝來源。裝了新的 DLL 之後，已經開著的程式要重開才會換。
 - 從 Claude 桌面版（MSIX 包裝）啟動的程式，寫到 `AppData` 的檔案會被重新導向到 `AppData\Local\Packages\Claude_…\LocalCache`，一般程式看不到：測試檔放 `%USERPROFILE%` 底下。
 - NSIS 寫的是 32 位元的登錄檔檢視（`HKLM\SOFTWARE\WOW6432Node\DaoHui`）。
+- NSIS 的 `SetOverwrite try` 遇到使用中的檔案就跳過，只設錯誤旗標、不會說：0.17.4.23 的更新就這樣留下舊的伺服器和 `rime.dll`（2026-12-23）。執行中的程式檔不能覆寫，但可以改名再放新的（`output\files_in_use.nsh`）。
+- 一般權限的程式對系統管理員程式建立的 mutex 用 `CreateMutex`，得到的是 `ERROR_ACCESS_DENIED`，不是 `ERROR_ALREADY_EXISTS`：只想知道在不在，用 `OpenMutex`，而且兩種都算在。
 - `Start-Process -Wait` 會等安裝程式啟動的子行程（DaoHuiServer）結束，永遠不會回來：改用 `-PassThru` 再對安裝程式本身 `WaitForExit()`。
 - Windows PowerShell 5.1 的 `.ps1` 要存成有 BOM 的 UTF-8，中文才不會壞。
 - SendInput 的方向鍵和 Home 要加 `KEYEVENTF_EXTENDEDKEY`，不然 Down 變成數字鍵盤的 2、Shift 會掉。

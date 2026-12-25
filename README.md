@@ -47,7 +47,7 @@ Windows 與 macOS 上的智慧注音輸入法。以 [Rime 輸入法引擎](https
 
 ## 開發說明
 
-這個 repo 是島輝的 Rime 方案、Lua、詞庫與評估工具、設定程式（`app/`）和寫作小幫手（`assist/`）；Windows 與 macOS 的輸入法程式在 [daohui-weasel](https://github.com/TimLin-1231/daohui-weasel)、[daohui-squirrel](https://github.com/TimLin-1231/daohui-squirrel)。下面的說明以 Windows 開發環境為準。Windows 版島輝是小狼毫 0.17.4 的分支（librime 1.13.1），伺服器叫 `DaoHuiServer`、部署程式叫 `DaoHuiDeployer`；下文說「小狼毫」的地方，多半是在講兩者共用的那套行為。
+這個 repo 是島輝的 Rime 方案、Lua、詞庫與評估工具、設定程式（`app/`）和寫作小幫手（`assist/`）；Windows 與 macOS 的輸入法程式在 [daohui-weasel](https://github.com/TimLin-1231/daohui-weasel)、[daohui-squirrel](https://github.com/TimLin-1231/daohui-squirrel)。下面的說明以 Windows 開發環境為準。Windows 版島輝是小狼毫 0.17.4 的分支（librime 1.19.0；0.17.4.23 以前是 1.13.1），伺服器叫 `DaoHuiServer`、部署程式叫 `DaoHuiDeployer`；下文說「小狼毫」的地方，多半是在講兩者共用的那套行為。
 方案 id 和檔名仍是 `asus_zhuyin` / `asus_*.lua`：改名會讓已經學到的資料（`*.userdb`）和所有工具對不上，所以只改了顯示的名稱。
 所有設定都在 `rime/`。在開發用的這台電腦上，島輝的使用者目錄（登錄檔 `HKCU\Software\DaoHui` 的 `RimeUserDir`）直接指向這個資料夾，所以 **`rime/` 就是正在使用的輸入法設定**：改了之後，下次「重新部署」就上線。舊的小狼毫也還裝著，它的 `HKCU\Software\Rime\Weasel\RimeUserDir` 指向同一個資料夾；不要在輸入法清單裡選它，兩個伺服器會搶同一份學習資料（2026-11 發生過，備份因此連續失敗 8 天）。一般使用者的島輝用 `%APPDATA%\DaoHui`。
 在這個 repo 工作的規則在 [`CLAUDE.md`](CLAUDE.md)，現況、未結事項和發佈步驟在 [`docs/dev/`](docs/dev/)；開工前先跑 `python tools/doctor.py`（唯讀的健康檢查）。

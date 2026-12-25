@@ -57,6 +57,19 @@ Nothing else is written there: no databases, no links.
 (= `switches/@last/reset`), `asus_tab/double_ms`, `asus_learn/enabled`,
 `asus_english/compose`; values `true`/`false` or milliseconds.
 
+The learned words are exchanged by the input method itself
+(`rime/lua/asus_sync.lua`), a little at each key press: a year of learning is
+some 37,000 lines, and doing them at once kept one key waiting for 1.8 s. After
+a run it goes on at the next keys that are typed, so `asus_learn.txt` can be
+older than the run that asked for it.
+
+The path of the sync folder may contain any characters ("我的雲端硬碟"). Lua
+opens files in the system's encoding on Windows and `installation.yaml` is
+UTF-8, so the module takes the folder from librime (`rime_api.get_sync_dir()`).
+Up to 0.17.4.23 it read the file itself: with such a folder nothing that was
+learned ever left the computer. `<user dir>/sync`, which librime 1.18 and later
+write by themselves, counts as not set.
+
 ## Merge rules
 
 - Personal words: own = `terra_pinyin.personal.dict.yaml`; synced = union of

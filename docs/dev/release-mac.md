@@ -17,7 +17,7 @@
 ## 發佈
 
 7. 只推到 `origin`，絕對不推 `upstream`（rime/squirrel，推送已停用）：`git -C D:\src\daohui-mac push origin daohui`，`git tag v1.1.2.<n>`，`git push origin v1.1.2.<n>`。
-8. 等 CI：`gh run list --repo TimLin-1231/daohui-squirrel` 找到這個標籤的那次，`gh run watch <id> --repo TimLin-1231/daohui-squirrel`。必須是 success：它會編譯、檢查簽章與內容（`check_daohui_bundle`）、用新的 librime 實際部署並打字，再建立 Release。
+8. 等 CI：`gh run list --repo TimLin-1231/daohui-squirrel` 找到這個標籤的那次，`gh run watch <id> --repo TimLin-1231/daohui-squirrel`。必須是 success：它會編譯、檢查簽章與內容（`check_daohui_bundle`）、用新的 librime 實際部署並打字、打開上一版編好的使用者資料夾再打一次（`smoke_daohui_rime update`；流程檔裡寫的是 1.1.2.34，換 librime 之後改成最近一版），再建立 Release。
 9. 核對 Release：有 `DaoHui-1.1.2.<n>.pkg`、`DaoHui-1.1.2.<n>.zip`、`appcast-macos.xml`、`appcast-macos-app.xml`、`SHA256SUMS.txt`。沒有簽章時 Release 會標成「搶先版」，這是正常的。
 10. 島輝設定（`DaoHuiSettings-macOS-universal.dmg`）有改過時，從設定程式 CI（`.github/workflows/settings-app.yml`）的產出下載，`gh release upload v1.1.2.<n> <dmg> --repo TimLin-1231/daohui-squirrel`。
 
