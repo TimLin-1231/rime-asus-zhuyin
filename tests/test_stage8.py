@@ -195,9 +195,9 @@ def main() -> int:
     got = app("hello wor", direct=True)
     check("asus_en_direct: keys go straight to the program", got == "hello wor", f"{got!r}")
     r.clear(); r.set_option("ascii_mode", True); type_text("hello")
-    r.tap("Shift_L"); r.tap("Shift_L"); s = r.snapshot()
+    took = r.double_tap(); s = r.snapshot()
     check("double Shift commits the English word, then Chinese mode",
-          "".join(r.committed) == "hello" and not s.ascii_mode, f"{r.committed} ascii={s.ascii_mode}")
+          "".join(r.committed) == "hello" and not s.ascii_mode, f"{r.committed} ascii={s.ascii_mode}, {took}")
     r.clear(); r.set_option("ascii_mode", False)
     # Next words after a word and a space (asus_english.lua NEXT_SHOW): three
     # of them; which ones is the word list's call.

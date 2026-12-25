@@ -237,8 +237,8 @@ def main() -> int:
             name, verdict, detail = (line.split("\t") + ["", ""])[:3]
             results.append((name, verdict == "PASS", detail))
     # The session still works after the probe put everything back.
-    r.tap("Shift_L"); r.tap("Shift_L")
-    results.append(("double Shift still toggles after the probe", r.snapshot().ascii_mode, ""))
+    took = r.double_tap()
+    results.append(("double Shift still toggles after the probe", r.snapshot().ascii_mode, took))
     r.close()
     lua_errors = [line for f in r.log_dir.glob("*.log*")
                   for line in f.read_text(encoding="utf-8", errors="replace").splitlines()

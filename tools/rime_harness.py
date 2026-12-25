@@ -697,6 +697,34 @@ class Rime:
         time.sleep(hold_ms / 1000)
         self.key(name, mask | RELEASE_MASK)
 
+    def double_tap(self, first: str = "Shift_L", second: str = "Shift_L", gap_ms: float = 0) -> str:
+        """Tap Shift twice, quickly; returns how long that took. The scripts
+        go by the real clock (300 ms for a tap, 400 ms from one to the next):
+        on a computer whose processors are all taken, two taps took up to a
+        second and were rightly not one double tap (2026-12-24, while
+        something was being compiled). So this thread goes before the others
+        for that moment, and taps that were too slow all the same, and
+        changed nothing, are made again."""
+        before = self.get_option("ascii_mode")
+        k32 = C.WinDLL("kernel32")
+        k32.GetCurrentThread.restype = C.c_void_p
+        k32.GetThreadPriority.argtypes = [C.c_void_p]
+        k32.SetThreadPriority.argtypes = [C.c_void_p, C.c_int]
+        thread = k32.GetCurrentThread()
+        priority, times = k32.GetThreadPriority(thread), []
+        while len(times) < 8:
+            k32.SetThreadPriority(thread, 15)  # THREAD_PRIORITY_TIME_CRITICAL
+            start = time.perf_counter()
+            self.tap(first)
+            time.sleep(gap_ms / 1000)
+            self.tap(second)
+            times.append((time.perf_counter() - start) * 1000)
+            k32.SetThreadPriority(thread, priority)
+            if times[-1] <= 300 or self.get_option("ascii_mode") != before:
+                break
+            time.sleep(0.6)
+        return "taps took " + ", ".join(f"{t:.0f}" for t in times) + " ms"
+
     def type(self, keys: str) -> None:
         """Type printable ASCII keys one by one (space included)."""
         for ch in keys:

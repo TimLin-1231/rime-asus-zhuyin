@@ -144,13 +144,13 @@ def main() -> int:
           f"ascii={s.ascii_mode} composing={s.composing} committed={s.committed!r}")
 
     time.sleep(0.6)
-    r.clear(); r.type("su3cl3"); r.tap("Shift_L"); time.sleep(0.1); r.tap("Shift_R"); s = r.snapshot()
+    r.clear(); r.type("su3cl3"); took = r.double_tap("Shift_L", "Shift_R", gap_ms=100); s = r.snapshot()
     check("double Shift tap: commits Chinese, switches to ascii",
           s.ascii_mode and s.committed == "你好" and not s.composing,
-          f"ascii={s.ascii_mode} committed={s.committed!r}")
+          f"ascii={s.ascii_mode} committed={s.committed!r}, {took}")
     time.sleep(0.6)
-    r.clear(); r.tap("Shift_L"); time.sleep(0.1); r.tap("Shift_L"); s = r.snapshot()
-    check("double Shift tap again: back to Chinese", not s.ascii_mode, f"ascii={s.ascii_mode}")
+    r.clear(); took = r.double_tap(gap_ms=100); s = r.snapshot()
+    check("double Shift tap again: back to Chinese", not s.ascii_mode, f"ascii={s.ascii_mode}, {took}")
 
     time.sleep(0.6)
     r.clear(); r.tap("Shift_L"); time.sleep(0.7); r.tap("Shift_L"); s = r.snapshot()
