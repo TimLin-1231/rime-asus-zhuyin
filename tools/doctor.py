@@ -6,7 +6,9 @@ Things that went wrong before without anybody noticing:
   - a second Rime server (old 小狼毫) held the shared user folder for 9 days
     and every backup failed;
   - the backup log was the only place a failure showed up (a failed backup
-    now also leaves backups/learn/LAST_BACKUP_FAILED.txt, reported as FAIL).
+    now also leaves backups/learn/LAST_BACKUP_FAILED.txt, reported as FAIL);
+  - an update could not replace the server's program, which was still running,
+    and said nothing: the old server ran on under the new version number.
 
     python tools/doctor.py
 
@@ -34,6 +36,12 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 GH_ACCOUNT = "TimLin-1231"
 TASKS = ("RimeLearnBackup", "DaoHuiSync")
 BACKUP_MARKER = "LAST_BACKUP_FAILED.txt"  # backup_learn.py MARKER
+# The installer writes the version here (64-bit Windows: the 32-bit registry).
+INSTALL_KEY = r"SOFTWARE\WOW6432Node\DaoHui"
+UNINSTALL_KEY = r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\DaoHui"
+PROGRAMS = ("DaoHuiServer.exe", "DaoHuiDeployer.exe", "DaoHuiSetup.exe", "daohui.dll", "daohuix64.dll")
+# "0.17.4.23" as UTF-16 text (their version resource always says 0.17.4.0).
+BUILT_IN = re.compile(rb"(?<![0-9]\0)((?:[0-9]\0){1,3}(?:\.\0(?:[0-9]\0){1,5}){3})(?![0-9]\0|\.\0)")
 # Written at run time by librime or the settings app, not configuration.
 RUNTIME_FILES = {"user.yaml", "installation.yaml", "daohui_sync_state.json", "daohui_sync_request"}
 
@@ -87,6 +95,40 @@ def check_server() -> None:
                "結束 WeaselServer，並把小狼毫從輸入法清單移除")
     else:
         report("OK", "只有一個 Rime 伺服器", "小狼毫的 WeaselServer 沒有在執行")
+
+
+def installed() -> tuple[Path, str]:
+    """The installed program folder and the version the installer registered."""
+    import winreg
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, INSTALL_KEY) as k:
+        root = Path(winreg.QueryValueEx(k, "WeaselRoot")[0])
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, UNINSTALL_KEY) as k:
+        return root, winreg.QueryValueEx(k, "DisplayVersion")[0]
+
+
+def other_versions(root: Path, version: str) -> list[str]:
+    """The programs in root that were not built as this version."""
+    series = version.rsplit(".", 1)[0] + "."
+    odd = []
+    for name in PROGRAMS:
+        path = root / name
+        if not path.exists():
+            odd.append(f"{name} 不見了")
+            continue
+        found = {m.decode("utf-16-le") for m in BUILT_IN.findall(path.read_bytes())}
+        if version not in found:  # (the server also holds 127.0.0.1)
+            odd.append(f"{name} 是 {'、'.join(sorted(v for v in found if v.startswith(series))) or '不明版本'}")
+    return odd
+
+
+def check_installed() -> None:
+    root, version = installed()
+    odd = other_versions(root, version)
+    if odd:
+        report("FAIL", "安裝的版本", f"登錄的是 {version}，但是 {'；'.join(odd)}：更新沒有換掉所有程式",
+               f"再執行一次 {version} 的安裝檔")
+    else:
+        report("OK", "安裝的版本", f"{version}，{len(PROGRAMS)} 支程式都是這一版")
 
 
 def check_tasks() -> None:
@@ -307,7 +349,7 @@ def check_environment() -> None:
 def main() -> int:
     if sys.stdout:
         sys.stdout.reconfigure(encoding="utf-8")
-    for check in (check_server, check_tasks, check_backup, check_backup_marker, check_deploy, check_slow_log,
+    for check in (check_server, check_installed, check_tasks, check_backup, check_backup_marker, check_deploy, check_slow_log,
                   check_sessions, check_repo, check_environment):
         try:
             check()
