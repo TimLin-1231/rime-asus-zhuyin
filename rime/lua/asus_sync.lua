@@ -37,7 +37,9 @@
 --   * export alone when something was learned and the last export is
 --     asus_sync/export_minutes (default 30) old, on a key press
 --   Lua only runs on key presses and new sessions: a request written while
---   nobody types is handled at the next key (or at the next IME start).
+--   nobody types is handled at the next key (or at the next IME start), and
+--   what does not fit into a moment goes on at the keys after it ("Work, a
+--   little at a time" below).
 --
 -- Import (per other device, skipped while its snapshot's first line is the
 -- one imported last): idempotent and order-independent.
@@ -85,7 +87,6 @@ local last_check, last_export, last_key_at = 0, 0, 0
 local last_body = nil  -- cached body of our last written snapshot (avoids slow cloud read)
 local dirty = false
 local warned = false
-local IDLE_EXPORT_SEC = 2  -- wait for a typing pause before periodic cloud export
 
 local function warn(msg)
   if log and log.warning then log.warning("asus_sync.lua: " .. msg) end
@@ -102,6 +103,49 @@ local function read_file(path)
   local s = f:read("a")
   f:close()
   return s
+end
+
+-- Work, a little at a time ------------------------------------------------------
+-- A year of learning is some 37,000 lines. Taking in another device's snapshot
+-- in one go kept the key press that started it waiting for 1.8 s, writing our
+-- own for 0.6 s (measured 2026-12-23). So a sync is a job: a coroutine that goes
+-- on for a moment at every key press until it is done. Reading may go on while
+-- the user composes; the database and the sync folder are only written outside
+-- a composition, the folder after a pause in the typing (a cloud drive can be
+-- slow). A turn handles at least PER_MS records per millisecond it may take, so
+-- a small database is always done at once, however busy the computer is.
+local TURN_MS = { start = 100, request = 30, idle = 10, composing = 2 }
+local PER_MS = 20
+local PAUSE_SEC = 2
+local job        -- the coroutine at work, one at a time
+local turn = {}  -- this key press: {left=, till=, composing=, paused=}
+
+-- In a job, once per record: when this turn is over, the rest waits for the
+-- next one.
+local function step()
+  turn.left = turn.left - 1
+  if turn.left <= 0 and clock.fast_ms() >= turn.till then coroutine.yield() end
+end
+
+-- In a job: go on only outside a composition (paused: and only after a pause).
+local function wait_for_idle(paused)
+  while turn.composing or (paused and not turn.paused) do coroutine.yield() end
+end
+
+local function take_turn(ms, composing, paused)
+  turn = { left = ms * PER_MS, till = clock.fast_ms() + ms, composing = composing, paused = paused }
+  local ok, err = coroutine.resume(job)
+  if coroutine.status(job) == "dead" then job = nil end
+  if not ok then
+    dirty = true  -- (export again, in half an hour)
+    warn(tostring(err))
+  end
+end
+
+-- Start `work`; what was going on is dropped (a new request does all of it).
+local function begin(work, ms)
+  job = coroutine.create(work)
+  take_turn(ms, false, true)
 end
 
 -- installation.yaml ------------------------------------------------------------
@@ -159,22 +203,43 @@ local function installation()
   return out
 end
 
--- A path to compare: one kind of slash, none at the end, one case on Windows.
+-- A path to compare, only with one in the same encoding: one kind of slash,
+-- none at the end, one case on Windows.
 local function norm(p)
   p = p:gsub("\\", "/"):gsub("/+$", "")
   return package.config:sub(1, 1) == "\\" and p:lower() or p
 end
 
+-- The folder to sync through, as io.open takes it (nil: none was chosen).
+-- installation.yaml is UTF-8, but on Windows io.open and get_user_data_dir()
+-- use the system's encoding (Big5 in Taiwan): by the file's text a folder like
+-- 我的雲端硬碟 cannot be opened, and <user dir>/sync not be recognised below
+-- 輸入法. get_sync_dir() is the same setting as librime read it when it
+-- started, converted. The file is newer than that when it has changed since
+-- this process first read it, or plainly says something else; then its text has
+-- to do until librime starts again (the settings app's sync makes it).
+local first_text
+local function chosen_folder(text)
+  if first_text == nil then first_text = text or false end
+  if not text then return nil end
+  local read = rime_api.get_sync_dir and rime_api.get_sync_dir() or ""
+  local newer = read == "" or text ~= first_text
+  if not newer then
+    local wide, wide_read = text:find("[\x80-\xff]"), read:find("[\x80-\xff]")
+    if not (clock.windows and wide and wide_read) then newer = norm(text) ~= norm(read) end
+  end
+  local dir = newer and text or read
+  return norm(dir) ~= norm(join(rime_api.get_user_data_dir(), "sync")) and dir or nil
+end
+
 local function configure()
   local inst = installation()
-  local dir, id = inst.sync_dir, inst.installation_id
-  if dir and norm(dir) == norm(join(rime_api.get_user_data_dir(), "sync")) then dir = nil end
+  local dir, id = chosen_folder(inst.sync_dir), inst.installation_id
   if not dir or not id or not id:match(ID) then
     cfg = nil
     return
   end
-  dir = dir:gsub("[/\\]+$", "")
-  local root = join(dir, "daohui")
+  local root = dir .. "/daohui"  -- (not join(): the last byte of a Big5 name can be a backslash)
   cfg = { dir = dir, root = root, id = id, own = join(join(root, id), SNAPSHOT) }
 end
 
@@ -201,14 +266,15 @@ local function beats(a, b)
   return a.s > b.s
 end
 
-local function live(e, now)
-  return e.w * 0.5 ^ (math.max(0, now - e.t) / learn.half_life()) >= learn.prune
+-- Is a weight w stamped t worth keeping?
+local function live(w, t, now)
+  return w * 0.5 ^ (math.max(0, now - t) / learn.half_life()) >= learn.prune
 end
 
 local function compose(map, keep, now)
   local names = {}
   for name, e in pairs(map) do
-    if live(e, now) then names[#names + 1] = name end
+    if live(e.w, e.t, now) then names[#names + 1] = name end
   end
   table.sort(names, function(a, b) return beats(map[a], map[b]) end)
   local parts = {}
@@ -276,18 +342,51 @@ local function bury(db, key, tm, now)
   return false
 end
 
--- Merge one other device's snapshot; true when local data changed.
+-- One line of another device's snapshot (text: all of it); true when it changed
+-- what is stored here.
+local function merge(db, text, key, v, now)
+  local kind = key:match("^([^\t]*)\t")
+  if kind == "" or kind:byte(1) <= 0x20 or kind:sub(-1) == " " then return false end
+  local old = db:fetch(key)
+  local new
+  if MAPS[kind] then
+    local tm = tombs(db:fetch("~\t" .. key))
+    local map, hit = items(old), false
+    for name, e in pairs(items(v)) do
+      if not buried(tm, name, e.t) and live(e.w, e.t, now) and (not map[name] or beats(e, map[name])) then
+        map[name], hit = e, true
+      end
+    end
+    if hit then new = compose(map, learn.keep[kind], now) end
+  elseif not old then
+    local when = kind == "r" and tombs(db:fetch("~\t" .. key))["*"]
+    local function theirs(k)
+      local _, last = text:find("\n" .. k .. "\t", 1, true)
+      return last and text:match("^[^\t\r\n]*", last + 1)
+    end
+    if not when or relearned(theirs, key, v, when) then new = v end
+  end
+  if not new or new == "" or new == old then return false end
+  db:update(key, new)
+  return true
+end
+
+-- Merge one other device's snapshot (in a job); true when local data changed.
 local function import(peer, now)
   local db = learn.db()
+  wait_for_idle()
   local text = read_file(join(join(cfg.root, peer), SNAPSHOT))
   if not text then return false end
-  local header = text:match("^([^\n]*)\n")
-  header = header and (header:gsub("\r$", ""))
+  local header = text:match("^([^\r\n]*)\r?\n")
   local id = header and header:match(HEADER)
   if not id or id == cfg.id or db:fetch(MARK .. peer) == header then return false end
-  local rows, tomb_rows, n, complete = {}, {}, 0, false
-  for line in text:gmatch("([^\n]*)\n") do
-    line = line:gsub("\r$", "")
+  -- First only look: is the file complete, where are its tombstones, and where
+  -- the lines that differ from what is stored here (after the first sync, few).
+  -- Positions, not strings: thousands of strings kept from key press to key
+  -- press would slow down every garbage collection.
+  local buries, differs, n, complete = {}, {}, 0, false
+  for at, line in text:gmatch("()([^\r\n]*)\r?\n") do
+    step()
     local count = line:match("^#end\t(%d+)$")
     if count then
       complete = tonumber(count) == n
@@ -295,64 +394,39 @@ local function import(peer, now)
     end
     if line:sub(1, 1) ~= "#" then
       local k, v = line:match("^(.*)\t([^\t]*)$")
-      if k and k:find("\t") then
+      if k and k:find("\t", 1, true) then
         n = n + 1
-        if k:sub(1, 2) == "~\t" then tomb_rows[k:sub(3)] = v else rows[k] = v end
+        if k:sub(1, 2) == "~\t" then buries[#buries + 1] = at
+        elseif db:fetch(k) ~= v then differs[#differs + 1] = at end
       end
     end
   end
   if not complete then return false end  -- (still being written or synced)
-  local changed = false
+  local function each(positions, apply)
+    local changed = false
+    for _, at in ipairs(positions) do
+      wait_for_idle()
+      changed = apply(text:match("^([^\r\n]*)\t([^\t\r\n]*)", at)) or changed
+      step()
+    end
+    return changed
+  end
   -- Tombstones first: kept here too (for later imports and other devices).
-  local tm_of = {}
-  for key, v in pairs(tomb_rows) do
-    local tk = "~\t" .. key
+  local buried_any = each(buries, function(tk, v)
     local old = db:fetch(tk)
     local map = tombs(old)
     for name, t in pairs(tombs(v)) do map[name] = math.max(map[name] or 0, t) end
     local s = tomb_text(map, now)
-    if s ~= (old or "") then
+    local changed = s ~= (old or "")
+    if changed then
       if s == "" then db:erase(tk) else db:update(tk, s) end
-      changed = true
     end
-    tm_of[key] = tombs(s)
-    changed = bury(db, key, tm_of[key], now) or changed
-  end
-  local function tomb_map(key)
-    if tm_of[key] == nil then
-      local v = db:fetch("~\t" .. key)
-      tm_of[key] = v and tombs(v) or false
-    end
-    return tm_of[key] or nil
-  end
-  for key, v in pairs(rows) do
-    local kind = key:match("^([^\t]*)\t")
-    if kind and kind ~= "" and kind:byte(1) > 0x20 and kind:sub(-1) ~= " " then
-      local old = db:fetch(key)
-      local new
-      if MAPS[kind] then
-        local tm = tomb_map(key)
-        local map, hit = items(old), false
-        for name, e in pairs(items(v)) do
-          if not buried(tm, name, e.t) and live(e, now) and (not map[name] or beats(e, map[name])) then
-            map[name], hit = e, true
-          end
-        end
-        if hit then new = compose(map, learn.keep[kind], now) end
-      elseif not old then
-        local tm = kind == "r" and tomb_map(key)
-        if not (tm and tm["*"]) or relearned(function(k) return rows[k] end, key, v, tm["*"]) then
-          new = v
-        end
-      end
-      if new and new ~= "" and new ~= old then
-        db:update(key, new)
-        changed = true
-      end
-    end
-  end
+    return bury(db, tk:sub(3), tombs(s), now) or changed
+  end)
+  local merged_any = each(differs, function(key, v) return merge(db, text, key, v, now) end)
+  wait_for_idle()
   db:update(MARK .. peer, header)
-  return changed
+  return buried_any or merged_any
 end
 
 -- Export -----------------------------------------------------------------------
@@ -371,64 +445,88 @@ local function make_dir()
   return true
 end
 
-local function export(now)
-  local db = learn.db()
-  local lines, expired = {}, {}
-  local q = db:query("")
-  if not q then return false end
-  for k, v in q:iter() do
-    local kind = k:match("^([^\t]*)\t")
-    if kind and kind ~= "" and kind:byte(1) > 0x20 and kind:sub(-1) ~= " " and not k:find("[\r\n]")
-        and not v:find("[\r\n]") then
-      if kind == "~" then
-        if tomb_text(tombs(v), now) == "" then expired[#expired + 1] = k
-        else lines[#lines + 1] = k .. "\t" .. v end
-      elseif MAPS[kind] then
-        for _, e in pairs(items(v)) do
-          if live(e, now) then
-            lines[#lines + 1] = k .. "\t" .. v
-            break
-          end
-        end
-      else
-        lines[#lines + 1] = k .. "\t" .. v
-      end
-    end
+-- Is anything of a weighted value left? (items() without the tables)
+local function any_live(v, now)
+  for item in v:gmatch("[^|]+") do
+    local w, t = item:match(" ([%d%.e%-]+) (%d+)$")
+    w, t = tonumber(w), tonumber(t)
+    if w and t and w > 0 and live(w, t, now) then return true end
   end
-  q = nil
-  collectgarbage()  -- release the LevelDB iterator before writing
-  for _, k in ipairs(expired) do db:erase(k) end
-  last_export, dirty = now, false
-  local body = table.concat(lines, "\n") .. (#lines > 0 and "\n" or "") .. "#end\t" .. #lines .. "\n"
-  if last_body ~= nil and last_body == body then return false end
-  local old = read_file(cfg.own)
-  if old and old:match("^[^\n]*\n(.*)$") == body then
-    last_body = body
-    return false
-  end
+  return false
+end
+
+-- (temporary file + rename); false when that did not work.
+local function write_snapshot(body, now)
   local tmp = cfg.own .. ".tmp"
   local f = io.open(tmp, "wb")
   if not f and make_dir() then f = io.open(tmp, "wb") end
   if not f then return false end
   f:write(MAGIC, "\t", cfg.id, "\t", tostring(now), "\n", body)
   f:close()
-  if not os.rename(tmp, cfg.own) then  -- (Windows: no rename over a file)
-    local bak = cfg.own .. ".bak"
-    os.remove(bak)
-    local moved_old = os.rename(cfg.own, bak)
-    if not moved_old then os.remove(cfg.own) end
-    if not os.rename(tmp, cfg.own) then
-      if moved_old then os.rename(bak, cfg.own) end
-      os.remove(tmp)
-      return false
-    end
-    if moved_old then os.remove(bak) end
+  if os.rename(tmp, cfg.own) then return true end
+  local bak = cfg.own .. ".bak"  -- (Windows: no rename over a file)
+  os.remove(bak)
+  local moved_old = os.rename(cfg.own, bak)
+  if not moved_old then os.remove(cfg.own) end
+  if not os.rename(tmp, cfg.own) then
+    if moved_old then os.rename(bak, cfg.own) end
+    os.remove(tmp)
+    return false
   end
-  last_body = body
+  if moved_old then os.remove(bak) end
   return true
 end
 
--- Import from every other device, then export.
+-- Write our own snapshot, if it changed (in a job).
+local function export(now)
+  local db = learn.db()
+  last_export, dirty = now, false  -- (what is learned from here on is for the next one)
+  -- One query, however many key presses this takes: a LevelDB iterator goes on
+  -- showing the database as it was when the query was made.
+  local q = db:query("")
+  if not q then return end
+  local parts, lines, n, expired = {}, {}, 0, {}
+  for k, v in q:iter() do
+    step()
+    local kind = k:match("^([^\t]*)\t")
+    if kind and kind ~= "" and kind:byte(1) > 0x20 and kind:sub(-1) ~= " " and not k:find("[\r\n]")
+        and not v:find("[\r\n]") then
+      local keep = true
+      if kind == "~" then
+        keep = tomb_text(tombs(v), now) ~= ""
+        if not keep then expired[#expired + 1] = k end
+      elseif MAPS[kind] then
+        keep = any_live(v, now)
+      end
+      if keep then
+        n = n + 1
+        lines[#lines + 1] = k .. "\t" .. v .. "\n"
+        if #lines == 256 then  -- (few long strings: see import)
+          parts[#parts + 1] = table.concat(lines)
+          lines = {}
+        end
+      end
+    end
+  end
+  q = nil
+  collectgarbage()  -- release the LevelDB iterator before writing
+  parts[#parts + 1] = table.concat(lines) .. "#end\t" .. n .. "\n"
+  local body = table.concat(parts)
+  wait_for_idle(true)
+  for _, k in ipairs(expired) do  -- (unless the user forgot it again meanwhile)
+    if tomb_text(tombs(db:fetch(k)), now) == "" then db:erase(k) end
+  end
+  if last_body == nil then  -- (not known: this process has not written it)
+    local old = read_file(cfg.own)
+    local first = old and old:find("\n", 1, true)
+    if first and old:sub(first + 1) == body then last_body = body end
+  end
+  if last_body == body then return end
+  if write_snapshot(body, now) then last_body = body
+  else dirty = true end  -- (a folder that is away now may be back in half an hour)
+end
+
+-- Import from every other device, then export (in a job).
 local function run(now, request)
   local db = learn.db()
   local peers, seen = {}, { [cfg.id] = true }
@@ -458,9 +556,11 @@ local function run(now, request)
     if not ok then warn("import from " .. p .. ": " .. tostring(hit)) end
     changed = (ok and hit) or changed
   end
-  if changed then learn.reload() end
-  local ok, err = pcall(export, now)
-  if not ok then warn("export: " .. tostring(err)) end
+  if changed then
+    wait_for_idle()
+    learn.reload()
+  end
+  export(now)
 end
 
 -- API for asus_learn.lua -------------------------------------------------------
@@ -475,17 +575,19 @@ function M.start(api, config)
   configure()
   local now = os.time()
   last_check = now
-  if cfg then run(now, token) end
+  if cfg then begin(function() run(now, token) end, TURN_MS.start) end
 end
 
--- On every key press (cheap: a clock read; never runs cloud disk I/O while
--- composing, and defers periodic exports until a brief pause between keys so
--- Google Drive latency never freezes active typing or triggers IPC timeouts).
+-- On every key press (cheap: a clock read, and a moment of the job at work;
+-- never runs cloud disk I/O while composing, and puts off periodic exports to a
+-- brief pause between keys, so that Google Drive latency never freezes active
+-- typing or triggers IPC timeouts).
 function M.tick(composing)
   if not learn then return end
   local now = os.time()
-  local prev_key = last_key_at
+  local paused = last_key_at == 0 or now - last_key_at >= PAUSE_SEC
   last_key_at = now
+  if job then take_turn(composing and TURN_MS.composing or TURN_MS.idle, composing, paused) end
   if composing then return end
   if now - last_check < check_every then return end
   last_check = now
@@ -494,11 +596,10 @@ function M.tick(composing)
     token = request
     last_body = nil
     configure()
-    if cfg then run(now, request) end
-  elseif cfg and dirty and now - last_export >= export_every
-      and (prev_key == 0 or now - prev_key >= IDLE_EXPORT_SEC) then
-    local ok, err = pcall(export, now)
-    if not ok then warn("export: " .. tostring(err)) end
+    job = nil
+    if cfg then begin(function() run(now, request) end, TURN_MS.request) end
+  elseif cfg and not job and dirty and paused and now - last_export >= export_every then
+    begin(function() export(now) end, TURN_MS.idle)
   end
 end
 

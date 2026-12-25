@@ -2,9 +2,15 @@
 
 Three staged devices, used one after another (each step in its own process:
 librime initialises once per process), one sync folder under
-D:\\.rime-harness\\sync-test (never a real cloud folder):
+D:\\.rime-harness\\sync-test (never a real cloud folder). Its name is Chinese, as
+Google Drive's is on a Chinese Windows: installation.yaml has it in UTF-8,
+io.open wants the system's encoding.
   A, B  installation.yaml with sync_dir (installation_id dev-a, dev-b)
-  C     no sync_dir (dev-c)
+  C     no sync_dir (dev-c; librime 1.18+ then writes <user dir>/sync, and the
+        user dir has Chinese in its path too); at the end it is given one, with
+        a plain name, while the input method runs
+  D     a folder of its own, where a made-up device (dev-z) has about a year's
+        learning: taken in a little at each key press, never while composing
 The settings app's part is played by the test: it makes the device folders
 and writes daohui_sync_request (a new first line + the other devices' ids).
 
@@ -27,16 +33,22 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import rime_harness as rh  # noqa: E402
 from eval_learn import Typist  # noqa: E402
+from profile_lua import cpu_clock  # noqa: E402
 from rime_harness import CONTROL_MASK, SHIFT_MASK, XK  # noqa: E402
 from zhuyin import reading_keys  # noqa: E402
 
 XK["Delete"] = 0xFFFF
 XK["F20"] = 0xFFD1  # the dumper below
-SYNC = Path(r"D:\.rime-harness\sync-test\test_sync")
-DEVICES = {"a": "dev-a", "b": "dev-b", "c": "dev-c"}
+XK["F19"] = 0xFFD0  # does nothing: a key press for asus_sync.lua to work at
+SYNC = Path(r"D:\.rime-harness\sync-test\test_sync\我的雲端硬碟")
+SYNC_C = Path(r"D:\.rime-harness\sync-test\test_sync_c")
+SYNC_D = Path(r"D:\.rime-harness\sync-test\test_sync_d")
+DEVICES = {"a": "dev-a", "b": "dev-b", "c": "dev-c", "d": "dev-d"}
 REQUEST = "daohui_sync_request"
 APP, TEACH = "請重新啟動應用程式", "我把程式碼上傳到伺服器了"
 HALF_LIFE = 90 * 86400
+BIG, PAIRS = 20000, 300  # dev-z's words, and its corrections that it forgets later
+MAX_KEY_MS = 150         # CPU time of any key press; in one go D's import takes over 500 ms
 
 # Test only: F20 writes all of asus_learn.userdb to <user>/dbdump.txt
 # (control characters escaped, the real tab separates key and value).
@@ -108,6 +120,32 @@ def request(dev: str, n: int, *peers: str) -> None:
     (user(dev) / REQUEST).write_bytes(("\n".join([str(n), *peers]) + "\n").encode())
 
 
+def put_snapshot(root: Path, dev: str, stamp: int, rows: dict[str, str]) -> None:
+    """Another device's snapshot, as asus_sync.lua writes it (sorted as LevelDB does)."""
+    path = root / "daohui" / dev / "asus_learn.txt"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    body = "".join(f"{k}\t{v}\n" for k, v in sorted(rows.items(), key=lambda kv: kv[0].encode()))
+    path.write_bytes(f"#daohui-asus-learn v1\t{dev}\t{stamp}\n{body}#end\t{len(rows)}\n".encode())
+
+
+def big_rows(now: int) -> dict[str, str]:
+    rows = {f"w\t詞{i:05}": f"n 1.500 {now}" for i in range(BIG)}
+    for i in range(PAIRS):
+        rows[f"c\tzz{i}\t甲"] = f"乙 2.000 {now - 1000}"
+        rows[f"r\tzz{i}\t乙"] = "甲"
+    return rows
+
+
+def forgotten_rows(now: int) -> dict[str, str]:
+    """Tombstones of the pairs. The marker's is older than the correction: it
+    goes because the correction goes, so the order in which they are read counts."""
+    rows = {k: v for k, v in big_rows(now).items() if k.startswith("w\t")}
+    for i in range(PAIRS):
+        rows[f"~\tc\tzz{i}\t甲"] = f"乙 {now}"
+        rows[f"~\tr\tzz{i}\t乙"] = f"* {now - 2000}"
+    return rows
+
+
 # --------------------------------------------------------------------- steps
 class Step:
     """One device in one process; checks are printed as JSON for main()."""
@@ -138,8 +176,22 @@ class Step:
         self.r.key("Escape")
         self.r.clear()
 
-    def dump(self) -> dict[str, str]:
-        self.r.clear()
+    def keys_until(self, done, limit: int = 4000) -> tuple[int, float]:
+        """Press F19 until done(), with a pause now and then (the folder is only
+        written after one): how many times, and the slowest one's CPU ms."""
+        cpu, n, slowest = cpu_clock(), 0, 0.0
+        while not done() and n < limit:
+            c = cpu()
+            self.r.key("F19")
+            slowest = max(slowest, cpu() - c)
+            n += 1
+            if n % 150 == 0:
+                time.sleep(2.1)
+        return n, slowest
+
+    def dump(self, clear: bool = True) -> dict[str, str]:
+        if clear:
+            self.r.clear()
         self.r.key("F20")
         return dump_rows(read(user(self.dev) / "dbdump.txt"))
 
@@ -253,7 +305,55 @@ def step_c1() -> None:
     s.r.key("Delete", SHIFT_MASK); s.r.clear()
     request("c", 2, "dev-a")
     s.poke()
-    s.finish({"dump": s.dump()})
+    dump = s.dump()
+    # The settings app sets a folder while the input method runs: librime
+    # itself still has the old one.
+    path = user("c") / "installation.yaml"
+    rows = [line for line in read(path).splitlines() if not line.startswith("sync_dir:")]
+    path.write_bytes("\n".join([*rows, f'sync_dir: "{SYNC_C.as_posix()}"', ""]).encode())
+    request("c", 3)
+    s.poke()
+    s.finish({"dump": dump, "late": read(SYNC_C / "daohui" / "dev-c" / "asus_learn.txt")})
+
+
+def step_d1(now: str) -> None:
+    s = Step("d")
+    own = SYNC_D / "daohui" / "dev-d" / "asus_learn.txt"
+    empty = read(own)
+    s.check("a snapshot at the start, with nothing learned yet", empty.endswith("#end\t0\n"), empty[:80])
+    put_snapshot(SYNC_D, "dev-z", int(now), big_rows(int(now)))
+    request("d", 2, "dev-z")
+    cpu = cpu_clock()
+    c = cpu()
+    s.poke()
+    first = cpu() - c
+    s.check("a year of another device's learning is not taken in at one key press", read(own) == empty)
+    s.t.reset_context()
+    s.t.type(keys("你好"))
+    shown = s.r.snapshot().preview
+    for _ in range(400):  # (all of the snapshot is read meanwhile)
+        s.r.key("F19")
+    s.check("...nothing of it is stored while the user composes",
+            not any(k.startswith("c\tzz") for k in s.dump(clear=False)))
+    s.check("...and the composition stays as it was", shown == "你好" == s.r.snapshot().preview, shown)
+    got, picks = s.t.enter(keys(TEACH), TEACH)  # learned while the import is at work
+    s.check("...nor does it disturb typing and learning", got == TEACH and picks > 0, f"{got} {picks}")
+    n, slowest = s.keys_until(lambda: read(own) != empty)
+    s.check("...it is done after some more key presses", read(own) != empty, f"{n} key presses")
+    s.check(f"...none of them took longer than {MAX_KEY_MS} ms", max(first, slowest) <= MAX_KEY_MS,
+            f"the request {first:.0f} ms, the slowest of {n} others {slowest:.0f} ms")
+    dump = s.dump()
+    # The input method ends in the middle of an export (its query is open).
+    request("d", 3)
+    s.poke()
+    s.finish({"dump": dump})
+
+
+def step_d2() -> None:
+    s = Step("d")
+    own = SYNC_D / "daohui" / "dev-d" / "asus_learn.txt"
+    n, _ = s.keys_until(lambda: "~\tr\tzz0\t" in read(own))
+    s.finish({"n": n, "dump": s.dump(), "snap": read(own)})
 
 
 def step_rime_sync() -> None:
@@ -268,6 +368,7 @@ def step_a4() -> None:
 
 
 STEPS = {"a1": step_a1, "b1": step_b1, "a2": step_a2, "b2": step_b2, "a3": step_a3, "c1": step_c1,
+         "d1": step_d1, "d2": step_d2,
          "rime_sync": step_rime_sync, "a4": step_a4}
 
 
@@ -304,10 +405,12 @@ def files(root: Path) -> dict[str, float]:
 
 def setup() -> None:
     assert str(SYNC).lower().startswith(r"d:\.rime-harness\sync-test"), SYNC
-    if SYNC.exists():
-        if os.lstat(SYNC).st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-            raise SystemExit(f"{SYNC} is a junction; not deleting it")
-        shutil.rmtree(SYNC)
+    for folder in (SYNC, SYNC_C, SYNC_D):
+        if folder.exists():
+            if os.lstat(folder).st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                raise SystemExit(f"{folder} is a junction; not deleting it")
+            shutil.rmtree(folder)
+    (SYNC_C / "daohui" / "dev-c").mkdir(parents=True)
     # (asus_tw/prefer off: the language model's 應用城市 is the conversion
     # that the correction synced here fixes.)
     custom = ("patch:\n  asus_sync/check_seconds: 0\n  asus_tw/prefer: false\n"
@@ -318,14 +421,17 @@ def setup() -> None:
             inst += f'sync_dir: "{SYNC.as_posix()}"\n'
         elif dev == "b":  # (a Windows path in YAML's escaped form)
             inst += 'sync_dir: "' + str(SYNC).replace("\\", "\\\\") + '"\n'
+        elif dev == "d":
+            inst += f'sync_dir: "{SYNC_D.as_posix()}"\n'
         rh.stage_user_dir(f"sync-{dev}", "project", extra={
             "installation.yaml": inst, "asus_zhuyin.custom.yaml": custom, "lua/asus_dbdump.lua": DUMPER})
         # (The settings app makes the device folders; also C's, so that a
         # wrong write would land somewhere.)
-        (SYNC / "daohui" / did).mkdir(parents=True, exist_ok=True)
+        (SYNC_D if dev == "d" else SYNC).joinpath("daohui", did).mkdir(parents=True, exist_ok=True)
     request("a", 1, "dev-b")
     request("b", 1, "dev-a")
     request("c", 1, "dev-a")
+    request("d", 1)
 
 
 def main() -> int:
@@ -397,6 +503,28 @@ def main() -> int:
     check("...no tombstones, nothing imported",
           cd and not any(k.startswith(("~\t", "\x02")) for k in cd) and "e\tkubectl" not in cd,
           str([k for k in cd if k.startswith(("~", "\x02"))][:5]))
+    late = c1.get("late", "")
+    check("a folder set while the input method runs is used at the next request",
+          late.startswith("#daohui-asus-learn v1\tdev-c\t") and "\nc\t" in late, late[:200])
+
+    now = int(time.time())
+    d1 = run("d1", str(now))
+    dd, theirs = d1.get("dump", {}), big_rows(now)
+    missing = [k for k, v in theirs.items() if dd.get(k) != v]
+    check("a large snapshot is taken in whole, as written", dd and not missing, f"{len(missing)}: {missing[:3]}")
+    learned = "c\tt/6g4\t城市"
+    check("...and what was learned meanwhile is there too", "程式 " in dd.get(learned, ""), dd.get(learned, ""))
+    # (D's process ended while it was exporting; dev-z then forgets its pairs.)
+    put_snapshot(SYNC_D, "dev-z", now + 1, forgotten_rows(now))
+    request("d", 4, "dev-z")
+    d2 = run("d2")
+    dd, d_rows = d2.get("dump", {}), lines_of(d2.get("snap", ""))
+    left = [k for k in dd if k.startswith(("c\tzz", "r\tzz"))]
+    check("what the other device forgot goes here as well, the marker of each pair too", dd and not left,
+          f"{len(left)} left: {left[:3]}")
+    check("...an interrupted sync is made up for at the next start",
+          all(k in d_rows for k in forgotten_rows(now)) and "程式 " in d_rows.get(learned, ""),
+          f"{len(d_rows)} lines after {d2.get('n')} key presses")
 
     # librime's own sync (RimeSyncUserData: DaoHuiDeployer /sync, Squirrel
     # --sync) on asus_learn.userdb, twice: backup, then merge of the backup.
