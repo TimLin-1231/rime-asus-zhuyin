@@ -361,6 +361,9 @@ $('#feat-saved-deploy').addEventListener('click', (e) => redeploy(e.currentTarge
 // ------------------------------------------------------------ 學習資料
 
 function renderUserdata(info) {
+  // null: no scheduled backup failed; an empty text is still a failure.
+  $('#ud-warning').hidden = info.backupFailure == null;
+  $('#ud-warning').textContent = info.backupFailure || '自動備份失敗。';
   $('#ud-total').textContent = fmtBytes(info.totalBytes);
   $('#ud-count').textContent = info.userdbs.length;
   $('#ud-backups').textContent = info.backups.length;
@@ -911,6 +914,8 @@ function mockInvoke(cmd, args) {
         { name: 'asus_learn.userdb', bytes: 456789, inUse: true },
         { name: 'terra_pinyin.userdb', bytes: 3000000, inUse: true },
       ],
+      backupFailure: location.search.includes('backup-failed')
+        ? '島輝學習資料備份失敗\n\n時間：2026-12-23 00:30:05\n原因：\n  - terra_pinyin.userdb: held open by WeaselServer.exe' : null,
       backupRoot: '', backups: [
         { name: '20261025-163000', label: '2026/10/25 16:30:00', path: '', bytes: 3456000, files: 14, userdbs: ['asus_learn.userdb', 'terra_pinyin.userdb'], skipped: ['terra_pinyin.userdb/000012.log'], automatic: false },
         { name: '20261020-090000-before-restore', label: '2026/10/20 09:00:00', path: '', bytes: 3100000, files: 12, userdbs: ['terra_pinyin.userdb'], skipped: [], automatic: true },

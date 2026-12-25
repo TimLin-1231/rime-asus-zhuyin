@@ -24,6 +24,11 @@ const MANIFEST: &str = "daohui-backup.json";
 /// LevelDB's lock file; recreated on open, and held by the running IME.
 const LEVELDB_LOCK: &str = "LOCK";
 const SAFETY_SUFFIX: &str = "before-restore";
+/// Left by a scheduled backup that failed (MARKER of tools/backup_learn.py) in
+/// `backups/learn/` next to the user dir, and deleted by the next one that
+/// works. Only a computer with that schedule ever has the folder.
+const SCHEDULED_BACKUPS: &str = "learn";
+const FAILED_MARKER: &str = "LAST_BACKUP_FAILED.txt";
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -56,6 +61,8 @@ pub struct UserDataInfo {
     pub total_bytes: u64,
     pub backup_root: String,
     pub backups: Vec<BackupInfo>,
+    /// What went wrong and what to do, if the last scheduled backup failed.
+    pub backup_failure: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -366,6 +373,16 @@ pub fn restore(user_dir: &Path, name: &str, app_version: &str) -> Result<Restore
     })
 }
 
+fn scheduled_failure(user_dir: &Path) -> Option<String> {
+    let folder = user_dir.parent()?.join(BACKUP_DIR_NAME).join(SCHEDULED_BACKUPS);
+    let bytes = fs::read(folder.join(FAILED_MARKER)).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    // failed_at=... is for the script itself.
+    let lines: Vec<&str> =
+        text.trim_start_matches('\u{feff}').lines().filter(|l| !l.starts_with("failed_at=")).collect();
+    Some(lines.join("\n").trim().to_string())
+}
+
 pub fn info(user_dir: &Path) -> UserDataInfo {
     let userdbs: Vec<UserDbInfo> = userdbs_in(user_dir)
         .into_iter()
@@ -378,6 +395,7 @@ pub fn info(user_dir: &Path) -> UserDataInfo {
         userdbs,
         backup_root: backup_root(user_dir).display().to_string(),
         backups: list_backups(user_dir),
+        backup_failure: scheduled_failure(user_dir),
     }
 }
 
@@ -440,11 +458,31 @@ mod tests {
         assert_eq!(i.total_bytes, 1000 + 16 + 500);
         assert!(i.userdbs.iter().all(|u| !u.in_use));
         assert!(i.backups.is_empty());
+        assert_eq!(i.backup_failure, None);
         assert_eq!(label_for("20261025-163000"), "2026/10/25 16:30:00");
         assert_eq!(label_for("20261025-163000-before-restore"), "2026/10/25 16:30:00");
         assert_eq!(label_for("misc"), "misc");
         assert!(!valid_backup_name("../x") && !valid_backup_name("a\\b") && valid_backup_name("20261025-1"));
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_failed_scheduled_backup_is_told() {
+        let root = fixture("failed");
+        let user_dir = root.join("rime");
+        let learn = root.join("backups/learn");
+        fs::create_dir_all(&user_dir).unwrap();
+        fs::create_dir_all(&learn).unwrap();
+        assert_eq!(info(&user_dir).backup_failure, None);
+        // As write_marker() of tools/backup_learn.py writes it on Windows.
+        let text = "島輝學習資料備份失敗\r\n\r\n原因：\r\n  - did not quit\r\n\r\nfailed_at=2026-12-23T00:30:05\r\n";
+        fs::write(learn.join(FAILED_MARKER), text).unwrap();
+        let told = info(&user_dir).backup_failure.unwrap();
+        assert_eq!(told, "島輝學習資料備份失敗\n\n原因：\n  - did not quit");
+        // An unreadable or empty note still says that it failed.
+        fs::write(learn.join(FAILED_MARKER), [0xffu8, 0xfe]).unwrap();
+        assert!(info(&user_dir).backup_failure.is_some());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
