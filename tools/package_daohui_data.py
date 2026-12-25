@@ -12,8 +12,11 @@ DaoHui repository for the file-by-file inventory and licences.
 
 --check fails (exit 1) on private or non-redistributable data anywhere in the
 output, on an e-mail address that is not on the allow list, when one of the
-developer's private lists (PRIVATE_LISTS) is missing (無法檢查), and when a
-Lua component of the schema has no non-empty lua/<module>.lua. --smoke types
+developer's private lists (PRIVATE_LISTS) is missing (無法檢查), when a
+Lua component of the schema has no non-empty lua/<module>.lua, and when an
+OpenCC table that the Lua files open is missing or (nearly) empty. Only when it
+passes does it write <out>.checked, the SHA-256 of every file: build_daohui.bat
+builds no installer from data that differs from that list. --smoke types
 the basic sentences and one input per DaoHui feature (typo, 的得地, mixed
 English, Taiwan wording, numbers), and fails on any librime error line other
 than the missing language model of --no-gram.
@@ -80,6 +83,9 @@ COPY_AS_IS = ["terra_pinyin.asus.dict.yaml", "grammar.yaml", "shortcuts.example.
 FROM_BUILD = ["terra_pinyin.mcb.dict.yaml", "terra_pinyin.tw.dict.yaml", "terra_pinyin.personal.dict.yaml",
               "terra_pinyin.synced.dict.yaml"]
 STUBS = ["terra_pinyin.tw.dict.yaml", "terra_pinyin.personal.dict.yaml", "terra_pinyin.synced.dict.yaml"]
+# Fewer entries than this in one of CC_NAMES is a failed build (the smallest,
+# asus_tw, has 4,754).
+CC_MIN_ENTRIES = 1000
 GENERATED_LUA = "asus_zhuyin_data.lua"
 LICENSES = "DAOHUI_DATA_LICENSES.txt"
 FILES_LIST = "FILES.txt"
@@ -103,11 +109,21 @@ PRIVATE_LISTS = ["lexicon/personal_words.txt", "lexicon/english_words.txt", "Use
                  "tests/eval/private/asus_words.tsv", "rime/shortcuts.txt"]
 LUA_COMPONENT = re.compile(r"^lua_(processor|segmentor|translator|filter)@(\*?)([^@*\s]+)")
 LUA_REQUIRE = re.compile(r"""\brequire\s*\(?\s*["']([A-Za-z0-9_.]+)["']""")
+# A call that opens an OpenCC table: asus_shared's open_cc("x.json") or
+# librime-lua's Opencc("x.json"); group 1 is the literal name, if it is one.
+LUA_OPEN_CC = re.compile(r"""(?<!function M\.)\b(?:open_cc|Opencc)\s*\(\s*(?:["']([^"']+)["'])?""")
+SCHEMA_OPENCC = re.compile(r"^\s*(?:-\s*)?opencc_config:\s*[\"']?([^\s\"'#]+)", re.M)
 
 
 # ----------------------------------------------------------------- helpers
 def die(msg: str) -> None:
     raise SystemExit(f"package_daohui_data: {msg}")
+
+
+def checked_list(out: Path) -> Path:
+    """<out>.checked: "<sha256>  <relative path>" of every file that passed
+    --check. Next to the package, so that it is not one of its files."""
+    return out.with_name(out.name + ".checked")
 
 
 def is_reparse(p: Path) -> bool:
@@ -341,15 +357,18 @@ def build(out: Path, scratch: Path, fork_data: Path) -> None:
     for f in ("default.yaml", "weasel.yaml"):
         if not (fork_data / f).exists():
             die(f"{fork_data / f} is missing (--fork-data)")
+    checked_list(out).unlink(missing_ok=True)
     work = scratch / "build"
     fresh_dir(work)
     print(f"building public data in {work}")
     run_tool("build_lexicon.py", "--public", "--out", str(work))
     run_tool("build_lang_data.py", "--public", "--out", str(work))
 
-    fresh_dir(out, marker=FILES_LIST)
-    write_lf(out / FILES_LIST, "")  # marker first: a failed run can be rebuilt over
-    print(f"assembling {out}")
+    # Assembled next door and moved in when it is complete: a run that stops
+    # halfway leaves the last good package.
+    final, out = out, scratch / "stage"
+    fresh_dir(out)
+    print(f"assembling {final}")
     write_lf(out / "asus_zhuyin.schema.yaml",
              product_schema((RIME / "asus_zhuyin.schema.yaml").read_text(encoding="utf-8")))
     for name in COPY_AS_IS:
@@ -381,7 +400,10 @@ def build(out: Path, scratch: Path, fork_data: Path) -> None:
     write_lf(out / LICENSES, licenses_text())
 
     files = sorted(str(p.relative_to(out)) for p in out.rglob("*") if p.is_file() and p.name != FILES_LIST)
-    write_lf(out / FILES_LIST, "\n".join(files) + "\n")
+    fresh_dir(final, marker=FILES_LIST)
+    write_lf(final / FILES_LIST, "\n".join(files) + "\n")  # marker first: a failed copy can be rebuilt over
+    shutil.copytree(out, final, dirs_exist_ok=True)
+    out = final
     info = {"time": time.strftime("%Y-%m-%dT%H:%M:%S"), "rev": git("rev-parse", "--short", "HEAD"),
             "dirty": bool(git("status", "--porcelain", "--", "rime", "tools")),
             "files": {f: {"size": (out / f).stat().st_size, "sha256": sha256(out / f)} for f in files}}
@@ -509,6 +531,56 @@ def lua_problems(out: Path, texts: dict[Path, str]) -> list[str]:
     return problems
 
 
+def opened_tables(texts: dict[Path, str]) -> tuple[dict[str, str], list[str]]:
+    """({table .json: first file that opens it}, [calls whose table is not a
+    literal name, which nothing here can check])."""
+    opened: dict[str, str] = {}
+    unclear: list[str] = []
+    for p, text in sorted(texts.items()):
+        if p.suffix == ".lua":
+            for n, line in enumerate(text.splitlines(), 1):
+                if line.lstrip().startswith("--"):
+                    continue
+                for m in LUA_OPEN_CC.finditer(line):
+                    if m.group(1):
+                        opened.setdefault(m.group(1), p.name)
+                    else:
+                        unclear.append(f"{p.name}:{n} opens an OpenCC table whose name is not written there")
+        elif p.name.endswith(".schema.yaml"):
+            for name in SCHEMA_OPENCC.findall(text):
+                opened.setdefault(name, p.name)
+    return opened, unclear
+
+
+def opencc_problems(out: Path, texts: dict[Path, str], fork_data: Path | None) -> list[str]:
+    """Every OpenCC table the Lua files and the schema open must be in the
+    package or in the fork's stock data, with the dictionaries it names; the
+    package's own ones must have entries. (A missing table is one line in
+    librime's log, an empty one is not even that: the feature is just gone.
+    The installers of c701e83..91745ec had no asus_next_word.)
+    texts: file -> text, for an .ocd2 the text it was made from."""
+    stock = fork_data / "opencc" if fork_data else None
+    opened, problems = opened_tables(texts)
+    if not opened:
+        problems.append("no Lua file of the package opens an OpenCC table: the check cannot read them any more")
+
+    def there(name: str) -> bool:
+        return (out / "opencc" / name).is_file() or bool(stock and (stock / name).is_file())
+
+    for name, why in sorted(opened.items()):
+        if not there(name):
+            problems.append(f"opencc/{name} is missing (opened in {why})")
+    for p in sorted((out / "opencc").glob("*.json")):
+        for dic in sorted(set(re.findall(r'"file"\s*:\s*"([^"]+)"', texts.get(p) or p.read_text(encoding="utf-8")))):
+            if not there(dic):
+                problems.append(f"opencc/{dic} is missing (named in {p.name})")
+    for p in sorted((out / "opencc").glob("*.ocd2")):
+        n = sum("\t" in line for line in texts.get(p, "").splitlines())
+        if n < CC_MIN_ENTRIES:
+            problems.append(f"opencc/{p.name} has {n} entries, fewer than {CC_MIN_ENTRIES}: the build failed")
+    return problems
+
+
 def stock_emails(fork_data: Path | None, name: str) -> set[str] | None:
     """Addresses in the fork's stock copy of a shipped file (None: no such file)."""
     if not fork_data or not (fork_data / name).is_file():
@@ -613,8 +685,10 @@ def check(out: Path, scratch: Path, extra_file: Path | None = None, fork_data: P
     (ALLOWED_EMAILS, or in the fork's stock copy of the same file), personal
     words anywhere (generated data and text taken from git-tracked sources:
     Lua comments and tables, the schema, a new file), a missing private list
-    (then nothing can be checked), and a lua_*@*module of the schema, or a
-    required module, without a non-empty lua/<module>.lua."""
+    (then nothing can be checked), a lua_*@*module of the schema, or a
+    required module, without a non-empty lua/<module>.lua, and an OpenCC table
+    that is opened but missing or empty. Writes checked_list(out) if all is ok."""
+    checked_list(out).unlink(missing_ok=True)
     print(f"checking {out} for private or non-redistributable data")
     problems: list[str] = []
     warnings: list[str] = []
@@ -645,6 +719,7 @@ def check(out: Path, scratch: Path, extra_file: Path | None = None, fork_data: P
         if name not in STUBS and (not p.exists() or not entry_words(p, texts.get(p, ""))):
             problems.append(f"{name} must exist and have entries (the build made an empty dictionary)")
     problems += lua_problems(out, texts)
+    problems += opencc_problems(out, texts, fork_data)
 
     priv = private_strings(extra_file)
     if priv["missing"]:
@@ -705,6 +780,8 @@ def check(out: Path, scratch: Path, extra_file: Path | None = None, fork_data: P
                  for s in source_hits]
     for pr in problems:
         print(f"  PROBLEM: {pr}")
+    if not problems:
+        write_lf(checked_list(out), "".join(f"{sha256(p)}  {p.relative_to(out)}\n" for p in files))
     print("check: " + (f"FAILED ({len(problems)} problem(s))" if problems else "ok (no private strings found)"))
     return 1 if problems else 0
 
