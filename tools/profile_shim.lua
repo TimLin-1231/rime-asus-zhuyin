@@ -24,6 +24,7 @@
 local COMPONENTS = __COMPONENTS__
 local BALLAST_MB = __BALLAST_MB__
 local GC_MODE = __GC_MODE__  -- nil: leave the collector as librime-lua set it
+local INIT_HEAP = __INIT_HEAP__  -- measure the heap around every init (slow: 26 components, two inits a session)
 
 local clock = os.clock
 local stats = { type = {} }  -- phase -> owner -> { seconds, calls }
@@ -215,6 +216,40 @@ local function dump(path)
   f:close()
 end
 
+-- KB in use after collecting until it no longer shrinks. One full collection
+-- is not enough: what has a finalizer (every librime object) only gives its
+-- memory back at the next one, and what that kept alive at the one after.
+-- (librime 1.13.1's librime-lua collects at every key, so there one did; since
+-- 1.17 thousands of such objects are waiting.)
+local function live_kb()
+  local kb = math.huge
+  for _ = 1, 40 do
+    collectgarbage()
+    local now = collectgarbage("count")
+    if kb - now < 1 then return math.min(kb, now) end
+    kb = now
+  end
+  return kb
+end
+
+-- How many sessions lua/asus_shared.lua knows, and how many of them hold
+-- caches (its local tables, found by name).
+local function sessions_known()
+  local shared, out = require("asus_shared"), {}
+  for _, f in ipairs({ shared.session, shared.release }) do
+    for i = 1, 60 do
+      local name, value = debug.getupvalue(f, i)
+      if not name then break end
+      if name == "sessions" or name == "cached" then
+        local n = 0
+        for _ in pairs(value) do n = n + 1 end
+        out[name] = n
+      end
+    end
+  end
+  return out.sessions or -1, out.cached or -1
+end
+
 local controlled = false
 local function control(ctx)
   if controlled then return end
@@ -231,15 +266,16 @@ local function control(ctx)
       charge(clock())
       stats = { [phase] = {} }
     elseif name == "_prof_heap" then
-      -- Live heap after a full collection, under a label.
-      collectgarbage()
-      notes[#notes + 1] = string.format("heap %s: %.0f KB", c:get_property(name), collectgarbage("count"))
+      -- Live heap, under a label.
+      local label = c:get_property(name)
+      notes[#notes + 1] = string.format("heap %s: %.0f KB", label, live_kb())
+      notes[#notes + 1] = string.format("known %s: %d sessions, %d with caches", label, sessions_known())
       last = clock()
     end
   end)
 end
 
--- Heap each component's init leaves behind (KB, after full collections),
+-- Heap each component's init leaves behind (KB, live_kb() around it),
 -- summed over every session: "(init KB) <name>", calls = sessions.
 local function init_heap(name, kb)
   local s = inits[name]
@@ -252,13 +288,11 @@ local function wrap_init(name, f)
     local ctx = env.engine.context
     control(ctx)
     patch_notifiers(ctx)
-    collectgarbage()
-    local before = collectgarbage("count")
+    local before = INIT_HEAP and live_kb()
     local prev = enter(name .. ".init")
     local ok, err = pcall(f, env, ...)
     resume(prev)
-    collectgarbage()
-    init_heap(name, collectgarbage("count") - before)
+    if before then init_heap(name, live_kb() - before) end
     last = clock()  -- (the collections are not the component's time)
     if not ok then error(err, 0) end
   end

@@ -53,6 +53,7 @@ SCHEMA = ROOT / "rime" / "asus_zhuyin.schema.yaml"
 SHIM = Path(__file__).resolve().parent / "profile_shim.lua"
 COMPONENT = re.compile(r"^\s*-\s*lua_(processor|segmentor|translator|filter)@\*(\w+)(?:\*(\w+))?")
 HEAP_NOTE = re.compile(r"^heap (.*): (\d+) KB$")
+KNOWN_NOTE = re.compile(r"^known (.*): (-?\d+) sessions, (-?\d+) with caches$")
 DEFAULT_SETS = "dev,mixed,numbers,numbers_more"
 
 
@@ -71,14 +72,15 @@ def components(schema_text: str) -> list[tuple[str, str, str | None]]:
     return out
 
 
-def shim_text(schema_text: str, ballast_mb: int = 0, gc_mode: str | None = None) -> str:
+def shim_text(schema_text: str, ballast_mb: int = 0, gc_mode: str | None = None, init_heap: bool = True) -> str:
     items = ", ".join(
         "{kind=%s, module=%s%s}" % (json.dumps(k), json.dumps(m), f", sub={json.dumps(s)}" if s else "")
         for k, m, s in components(schema_text))
     return (SHIM.read_text(encoding="utf-8")
             .replace("__COMPONENTS__", "{" + items + "}")
             .replace("__BALLAST_MB__", str(int(ballast_mb)))
-            .replace("__GC_MODE__", json.dumps(gc_mode) if gc_mode else "nil"))
+            .replace("__GC_MODE__", json.dumps(gc_mode) if gc_mode else "nil")
+            .replace("__INIT_HEAP__", "true" if init_heap else "false"))
 
 
 def pct(xs: list[float], p: float) -> float:
@@ -131,6 +133,7 @@ def read_dump(path: Path):
     table: dict[str, dict[str, tuple[float, int]]] = {}
     inits: dict[str, tuple[float, int]] = {}
     heap: dict[str, int] = {}
+    known: dict[str, tuple[int, int]] = {}
     for line in path.read_text(encoding="utf-8").splitlines():
         parts = line.split("\t")
         if line.startswith("#init\t"):
@@ -140,13 +143,17 @@ def read_dump(path: Path):
             m = HEAP_NOTE.match(parts[1])
             heap[m.group(1)] = int(m.group(2))
             continue
+        if line.startswith("#note\t") and KNOWN_NOTE.match(parts[1]):
+            m = KNOWN_NOTE.match(parts[1])
+            known[m.group(1)] = (int(m.group(2)), int(m.group(3)))
+            continue
         if line.startswith("#"):
             key = parts[0][1:]
             meta[key] = (meta[key] + "; " if key in meta else "") + "\t".join(parts[1:])
             continue
         ph, name, sec, calls = parts
         table.setdefault(ph, {})[name] = (float(sec), int(calls))
-    return meta, table, inits, heap
+    return meta, table, inits, heap, known
 
 
 def drop_entries(schema_text: str, drop: list[str]) -> str:
@@ -171,16 +178,19 @@ def profile(cases: list[tuple[str, str]], name: str = "profile", *, sessions: in
             userdb: bool = False, raw_keys: bool = True, shim: bool = True,
             ballast_mb: int = 0, gc_mode: str | None = None, schema_text: str | None = None,
             repeat: int = 1, warmup: int = 40, session_inputs: int = 5, churn: int = 0,
-            extra_files: dict[str, str] | None = None, say=print) -> dict:
+            extra_files: dict[str, str] | None = None, init_heap: bool = True, say=print) -> dict:
     """Type `cases` (keys, _) in a staged test double and return the numbers:
     {"typing"/"enter": {n, mean, p50, p95, p99, max, total_ms, over_ms, gc_cycles_per_key,
                         "cpu": {the same, in CPU time}}, "slowest": [[phase, input, key, CPU ms, ms]],
-     "heap_kb": {label: KB}, "init_kb": {component: (KB, sessions)},
+     "heap_kb": {label: KB}, "known": {label: (sessions, of those with caches)},
+     "init_kb": {component: (KB, sessions)},
      "components": {...}, "rounds": {...}, "meta": {...}}.
     schema_text: stage this instead of rime/asus_zhuyin.schema.yaml.
     extra_files: more files to stage, {path in the user dir: text}.
     churn: first open this many sessions, type in each, close them all, with
-    heap marks "before churn" / "after churn" (what closing leaves behind)."""
+    heap marks "before churn" / "half churn" / "after churn" (what closing
+    leaves behind; what still grows in the second half goes on growing).
+    init_heap: False leaves out "init_kb" (each one takes several full collections)."""
     if raw_keys:
         os.environ[RAW_KEYS_ENV] = "1"
     else:
@@ -188,7 +198,7 @@ def profile(cases: list[tuple[str, str]], name: str = "profile", *, sessions: in
     # (\n only: the harness writes extra files in text mode)
     text = (schema_text if schema_text is not None
             else SCHEMA.read_text(encoding="utf-8")).replace("\r\n", "\n")
-    extra = {"rime.lua": shim_text(text, ballast_mb, gc_mode)} if shim else {}
+    extra = {"rime.lua": shim_text(text, ballast_mb, gc_mode, init_heap)} if shim else {}
     if schema_text is not None:
         extra[SCHEMA.name] = text
     extra.update(extra_files or {})
@@ -238,7 +248,7 @@ def profile(cases: list[tuple[str, str]], name: str = "profile", *, sessions: in
             rime.snapshot()
     main_session = rime.session
 
-    def open_sessions(count: int) -> list[int]:
+    def open_sessions(count: int, session_inputs: int = session_inputs) -> list[int]:
         opened = []
         for i in range(count):
             rime.session = rime.api.create_session()
@@ -257,12 +267,13 @@ def profile(cases: list[tuple[str, str]], name: str = "profile", *, sessions: in
         # Two rounds: the first evicts the main session's LM caches (only the
         # most recent sessions keep theirs, lua/asus_shared.lua), so the
         # second shows only what closed sessions leave behind.
-        for sid in open_sessions(churn):
+        for sid in open_sessions(min(churn, 12)):
             rime.api.destroy_session(sid)
         rime.set_property("_prof_heap", "before churn")
-        for sid in open_sessions(churn):
-            rime.api.destroy_session(sid)
-        rime.set_property("_prof_heap", "after churn")
+        for label in ("half churn", "after churn"):
+            for sid in open_sessions(churn // 2, min(session_inputs, 2)):
+                rime.api.destroy_session(sid)
+            rime.set_property("_prof_heap", label)
     rime.set_property("_prof_heap", "1 session")
     extra_sessions = open_sessions(sessions)
     if extra_sessions:
@@ -298,8 +309,8 @@ def profile(cases: list[tuple[str, str]], name: str = "profile", *, sessions: in
         return result
     if not dump.exists():
         raise RuntimeError(f"no profile dump (did the shim load? see {rime.log_dir})")
-    meta, table, inits, heap = read_dump(dump)
-    result.update(meta=meta, init_kb=inits, heap_kb=heap)
+    meta, table, inits, heap, known = read_dump(dump)
+    result.update(meta=meta, init_kb=inits, heap_kb=heap, known=known)
     for ph, label in (("type", "typing"), ("enter", "enter")):
         rows = table.get(ph, {})
         if not result[label]:
