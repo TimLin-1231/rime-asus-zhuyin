@@ -7,18 +7,18 @@
     <description>島輝 DaoHui for macOS Appcast 更新頻道</description>
     <language>zh</language>
     <item>
-      <title>島輝 1.1.2.34</title>
-      <description><![CDATA[<p>島輝 1.1.2.34</p><ul><li>打字打到一半按 ⌘V，會先送出正在打的字，再貼上。</li><li>修正：打到一半時輸入法被別的程式切走，打好的字不見、選字框留在畫面上。</li><li>修正：在別的程式按過 Caps Lock 之後，下一次按 Caps Lock 沒有反應。</li><li>修正：用遠端桌面操作時，偶爾多出一個「a」。</li><li>修正：選字框沒有翻頁鈕時，點候選字偶爾沒有反應。</li></ul><p><a href="https://github.com/TimLin-1231/daohui-squirrel/releases/tag/v1.1.2.34">完整的更新說明</a></p>]]></description>
+      <title>島輝 1.1.2.38</title>
+      <description><![CDATA[<p>島輝 1.1.2.38</p><ul><li>學習紀錄會分批合併，減少打字時等待的時間。另一台電腦的檔案還沒傳完時，會等輸入停頓後再檢查。</li><li>請一併更新「島輝設定」，就能分開查看詞庫同步時間、學習快照筆數和已核對的裝置數。</li><li>升級至 librime 1.19.0，首次使用時會重建舊索引並保留學習資料。</li></ul><p><a href="https://github.com/TimLin-1231/daohui-squirrel/releases/tag/v1.1.2.38">完整的更新說明</a></p>]]></description>
       <sparkle:minimumSystemVersion>13.0.0</sparkle:minimumSystemVersion>
-      <pubDate>Wed, 23 Dec 2026 06:50:20 +0000</pubDate>
-      <enclosure url="https://github.com/TimLin-1231/daohui-squirrel/releases/download/v1.1.2.34/DaoHui-1.1.2.34.pkg"
-                 sparkle:version="1.1.2.34"
-                 sparkle:shortVersionString="1.1.2.34"
-                 sparkle:edSignature="roLg/4gcMzdoYkTUaVDkWHb3jb2T4UTRrq7igA4OaGhVr4mpx37oL2l3x4nuF7Hlc9FyOwChWVEZ+MauirhYAQ=="
+      <pubDate>Mon, 28 Dec 2026 15:54:09 +0000</pubDate>
+      <enclosure url="https://github.com/TimLin-1231/daohui-squirrel/releases/download/v1.1.2.38/DaoHui-1.1.2.38.pkg"
+                 sparkle:version="1.1.2.38"
+                 sparkle:shortVersionString="1.1.2.38"
+                 sparkle:edSignature="X/zOaa3W/CStBgFZ3xiqR5LltRjJWq2u3N0kLGy0AMsSbNz+nsAh+jW0oIAx/ESdCF1VjUh9ncJZKlrHLgcoBg=="
                  sparkle:os="macos"
-                 length="27465925"
+                 length="27271410"
                  type="application/octet-stream"
-                 daohui:sha256="66cd49c872544e40a6e01738c5b60d31ae370938e40204dabd853c1e139ac19d"/>
+                 daohui:sha256="9a534f32a8c87c94600a69d9927dbf5f81b051de76b88691c0ac6fdc433e5812"/>
     </item>
   </channel>
 </rss>
