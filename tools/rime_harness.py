@@ -55,7 +55,7 @@ ROOT_TAG = hashlib.sha256(str(ROOT).lower().encode("utf-8")).hexdigest()[:8]
 # syncs unless a test writes its own (extra=). daohui_sync_request is the
 # settings app's sync request (lua/asus_sync.lua).
 SKIP_NAMES = {"build", "sync", "installation.yaml", "user.yaml", "asus_zhuyin.custom.yaml",
-              "daohui_sync_request"}
+              "daohui_sync_request", "daohui_sync_request.tmp", "daohui_learn_status"}
 SKIP_SUFFIXES = (".userdb",)
 # Imported by terra_pinyin.asus.dict.yaml; in rime/ only once the settings
 # app's sync (or tools/build_lexicon.py) has written it.

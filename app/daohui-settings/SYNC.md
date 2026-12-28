@@ -23,7 +23,8 @@ Other files in the user dir:
 | File | |
 | --- | --- |
 | `terra_pinyin.synced.dict.yaml` | Personal words from the other devices (Rime dict, `name: terra_pinyin.synced`), imported by `terra_pinyin.asus.dict.yaml`. Generated; when missing, the run and the page's 儲存 create an empty one (librime does not compile the dictionary without it), never replacing an existing file. |
-| `daohui_sync_request` | Written at the start of each run: `<unix time>\n`, then one line per other device id (the folders under `<sync_dir>/daohui/` except this one; Lua cannot list folders on Windows). asus_learn.lua imports/exports its snapshot when it is newer than its last import. |
+| `daohui_sync_request` | Atomically replaced at the start of each run. Numeric request id (Unix microseconds, previously seconds), then one line per other device id. Lua cannot list folders on Windows. |
+| `daohui_learn_status` | Local receipt written by the input method. One tab-separated line with device id, request id, completion time (Unix seconds), snapshot row count (-1 on export failure), peers checked and peers pending. Contains no words. |
 | `daohui_sync_state.json` | Per-key change times seen by the last run (settings, shortcuts, deletions). |
 | `daohui_sync.lock` | Held during a run (stale after 30 min). |
 | `log/sync.log` | The run's log (rotated to `sync.log.old` at 512 KB). |
@@ -62,6 +63,15 @@ The learned words are exchanged by the input method itself
 some 37,000 lines, and doing them at once kept one key waiting for 1.8 s. After
 a run it goes on at the next keys that are typed, so `asus_learn.txt` can be
 older than the run that asked for it.
+
+The settings page shows the receipt matching this device and request. A
+scheduled run logs the last receipt and the status of its own request.
+No receipt means unconfirmed, even if the settings and personal words have
+finished syncing. The count includes all snapshot rows, not distinct words.
+It cannot confirm delivery to another machine. A checked peer may have been
+unchanged. Incomplete snapshots and mismatched device ids are not imported.
+Once another device is known, a pause in typing after the 30-minute interval
+also checks for late files, even without new local learning.
 
 The path of the sync folder may contain any characters ("我的雲端硬碟"). Lua
 opens files in the system's encoding on Windows and `installation.yaml` is

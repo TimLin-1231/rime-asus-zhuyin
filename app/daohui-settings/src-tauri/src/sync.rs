@@ -26,6 +26,7 @@ use crate::{autosync, deploy, gdrive, AppState, Busy};
 /// A lock older than this is from a run that died.
 const STALE_LOCK_SECS: Time = 30 * 60;
 const LOG_ROTATE_BYTES: u64 = 512 * 1024;
+const LEARN_STATUS: &str = "daohui_learn_status";
 
 pub fn now() -> Time {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as Time).unwrap_or(0)
@@ -434,6 +435,7 @@ pub struct SyncReport {
     pub installation_id: String,
     /// Other devices found in the sync folder.
     pub devices: Vec<String>,
+    pub learning: String,
     /// Files changed in the user dir.
     pub changed: Vec<String>,
     /// Files written to this device's folder in the sync folder.
@@ -528,7 +530,7 @@ impl Ctx<'_> {
     }
 }
 
-/// The trigger file: `<unix time>\n`, then one line per other device id.
+/// The trigger file: a unique numeric request, then one line per other device id.
 pub fn trigger_text(time: Time, others: &[&str]) -> String {
     let mut s = format!("{time}\n");
     for id in others {
@@ -537,6 +539,27 @@ pub fn trigger_text(time: Time, others: &[&str]) -> String {
     }
     s
 }
+
+// A scheduled run may finish before Lua gets another key. Only a complete
+// receipt for this device and request confirms the learning part.
+fn learning_status(dir: &Path, id: &str, request: Time) -> Option<String> {
+    let text = fs::read_to_string(dir.join(LEARN_STATUS)).ok()?;
+    let fields: Vec<_> = text.strip_suffix('\n')?.split('\t').collect();
+    let [device, seq, finished, count, checked, pending] = fields.as_slice() else { return None };
+    if *device != id || seq.parse::<Time>().ok()? != request || request <= 0 {
+        return None;
+    }
+    let time = chrono::DateTime::from_timestamp(finished.parse().ok()?, 0)?.with_timezone(&chrono::Local);
+    let (count, checked, pending) = (count.parse::<i64>().ok()?, checked.parse::<u32>().ok()?, pending.parse::<u32>().ok()?);
+    let local = if count < 0 { "本機寫入失敗".to_string() } else { format!("本機 {count} 筆") };
+    Some(format!("學習快照（{}）{}，已核對其他裝置 {checked} 台，待重試 {pending} 台。", time.format("%m-%d %H:%M"), local))
+}
+
+fn last_request(dir: &Path) -> Option<Time> {
+    fs::read_to_string(dir.join(SYNC_TRIGGER_FILE)).ok()?.lines().next()?.parse().ok()
+}
+
+const WAITING: &str = "尚未確認學習快照。請用島輝打字，稍後重新查看同步頁面。";
 
 /// Creates an empty terra_pinyin.synced.dict.yaml when there is none:
 /// terra_pinyin.asus.dict.yaml imports it, and librime does not compile the
@@ -639,8 +662,8 @@ pub fn run(user_dir: &Path, opts: &RunOptions) -> Result<SyncReport, SyncError> 
     }
     let result = run_in(user_dir, opts, &mut log);
     match &result {
-        Ok(r) if r.warnings.is_empty() => log.line("同步完成。"),
-        Ok(r) => log.line(format!("同步完成，有 {} 個警告。", r.warnings.len())),
+        Ok(r) if r.warnings.is_empty() => log.line("設定與詞庫同步完成。"),
+        Ok(r) => log.line(format!("設定與詞庫同步完成，有 {} 個警告。", r.warnings.len())),
         Err(e) => log.line(format!("同步失敗：{}", e.message())),
     }
     result.map(|mut r| {
@@ -704,7 +727,14 @@ fn run_in(user_dir: &Path, opts: &RunOptions, log: &mut Log) -> Result<SyncRepor
     //    list folders either, so the file names the other devices.
     let trigger = user_dir.join(SYNC_TRIGGER_FILE);
     let others: Vec<&str> = cx.remotes.iter().map(|(n, _)| n.as_str()).collect();
-    if let Err(e) = fs::write(&trigger, trigger_text(time, &others)) {
+    let previous = last_request(user_dir);
+    if let Some(msg) = previous.and_then(|seq| learning_status(user_dir, &id, seq)) {
+        cx.log.line(format!("上次{msg}"));
+    }
+    // Existing triggers use whole seconds. Use microseconds so two clicks
+    // within one second cannot acknowledge one another.
+    let seq = chrono::Utc::now().timestamp_micros();
+    if let Err(e) = write_if_changed(&trigger, &trigger_text(seq, &others)) {
         cx.warn(format!("無法寫入 {}：{e}", trigger.display()));
     }
 
@@ -768,11 +798,14 @@ fn run_in(user_dir: &Path, opts: &RunOptions, log: &mut Log) -> Result<SyncRepor
         cx.log.line(format!("已寫入同步資料夾：{}", cx.exported.join("、")));
     }
 
+    let learning = learning_status(user_dir, &id, seq).unwrap_or_else(|| WAITING.into());
+    cx.log.line(&learning);
     Ok(SyncReport {
         time,
         sync_dir,
         installation_id: id,
         devices: names,
+        learning,
         changed: cx.changed,
         exported: cx.exported,
         redeployed,
@@ -821,6 +854,7 @@ pub struct SyncInfo {
     pub devices: Vec<DeviceInfo>,
     pub auto_sync: autosync::Status,
     pub last_sync: Option<Time>,
+    pub learning: Option<String>,
     pub log_path: String,
     pub skip_deployer: bool,
     pub warning: Option<String>,
@@ -834,6 +868,10 @@ fn info_for(user_dir: &Path) -> SyncInfo {
     let sync_path = inst.sync_dir.as_deref().map(PathBuf::from);
     let drive = gdrive::detect_my_drive();
     let state = load_state(user_dir);
+    let learning = inst.installation_id.as_deref().and_then(|id| {
+        let request = last_request(user_dir)?;
+        Some(learning_status(user_dir, id, request).unwrap_or_else(|| WAITING.into()))
+    });
     SyncInfo {
         user_dir: user_dir.display().to_string(),
         user_dir_exists: user_dir.is_dir(),
@@ -846,6 +884,7 @@ fn info_for(user_dir: &Path) -> SyncInfo {
         detected_drive: drive.map(|d| d.display().to_string()),
         auto_sync: autosync::status(),
         last_sync: (state.last_sync > 0).then_some(state.last_sync),
+        learning,
         log_path: log_path(user_dir).display().to_string(),
         skip_deployer: RunOptions::from_env().skip_deployer,
         warning,
@@ -1061,6 +1100,19 @@ mod tests {
         assert!(root.join("sync").join(SYNC_DAOHUI_SUBDIR).join(&r.installation_id).join(SYNC_DEVICE_FILE).is_file());
         let log = fs::read_to_string(log_path(&user)).unwrap();
         assert!(log.contains("同步失敗：另一個同步正在進行中") && log.contains("同步完成。"), "{log}");
+        assert!(log.contains("尚未確認學習快照"), "{log}");
+        let seq = last_request(&user).unwrap();
+        let receipt = user.join(LEARN_STATUS);
+        let id = &r.installation_id;
+        fs::write(&receipt, format!("{id}\t{seq}\t{}\t321\t1\t1\n", r.time)).unwrap();
+        let msg = learning_status(&user, id, seq).unwrap();
+        assert!(msg.contains("本機 321 筆") && msg.contains("已核對其他裝置 1 台，待重試 1 台"));
+        assert!(learning_status(&user, "other", seq).is_none());
+        assert!(learning_status(&user, id, seq + 1).is_none());
+        fs::write(&receipt, format!("{id}\t{seq}\t{}\t-1\t0\t0\n", r.time)).unwrap();
+        assert!(learning_status(&user, id, seq).unwrap().contains("寫入失敗"));
+        fs::write(&receipt, format!("{id}\t{seq}\t{}\t1\t0\t1", r.time)).unwrap();
+        assert!(learning_status(&user, id, seq).is_none());
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -1089,14 +1141,16 @@ mod tests {
         let stub = fs::read_to_string(pc.join(SYNCED_DICT_FILE)).unwrap();
         assert!(stub.contains("\n---\nname: terra_pinyin.synced\n") && stub.ends_with("...\n\n"));
         assert!(merge::parse_dict(&stub).is_empty());
-        assert_eq!(fs::read_to_string(pc.join(SYNC_TRIGGER_FILE)).unwrap(), format!("{}\n", r1.time));
+        let first = last_request(&pc).unwrap();
+        assert_eq!(fs::read_to_string(pc.join(SYNC_TRIGGER_FILE)).unwrap(), format!("{first}\n"));
         let r2 = run(&mac, &opts).unwrap();
         assert_eq!(r2.devices, vec!["pc-1"]);
         assert!(r2.warnings.is_empty(), "{r2:?}");
-        assert_eq!(fs::read_to_string(mac.join(SYNC_TRIGGER_FILE)).unwrap(), format!("{}\npc-1\n", r2.time));
+        assert_eq!(fs::read_to_string(mac.join(SYNC_TRIGGER_FILE)).unwrap(), format!("{}\npc-1\n", last_request(&mac).unwrap()));
         let r3 = run(&pc, &opts).unwrap();
         assert_eq!(r3.changed.len(), 3, "{r3:?}"); // synced dict, shortcuts, settings
-        assert_eq!(fs::read_to_string(pc.join(SYNC_TRIGGER_FILE)).unwrap(), format!("{}\nmac-air\n", r3.time));
+        assert_ne!(first, last_request(&pc).unwrap());
+        assert_eq!(fs::read_to_string(pc.join(SYNC_TRIGGER_FILE)).unwrap(), format!("{}\nmac-air\n", last_request(&pc).unwrap()));
         let synced = fs::read_to_string(pc.join(SYNCED_DICT_FILE)).unwrap();
         assert!(synced.contains("頻域\tpin2 yu4\t20000\n") && !synced.contains("時域"));
         assert_eq!(fs::read_to_string(pc.join(SHORTCUTS_FILE)).unwrap(), "ㄉㄓ\t台北市\n");

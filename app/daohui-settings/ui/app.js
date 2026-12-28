@@ -495,7 +495,9 @@ function renderSync(s) {
   } else {
     icon.dataset.state = 'ok';
     title = '已開啟同步';
-    desc = s.lastSync ? `上次同步：${fmtTime(s.lastSync)}（${fmtAgo(s.lastSync)}）` : '這台電腦還沒有同步過，按「立即同步」開始。';
+    desc = s.lastSync ? `上次設定與詞庫同步 ${fmtTime(s.lastSync)}（${fmtAgo(s.lastSync)}）。` : '這台電腦還沒有同步過，按「立即同步」開始。';
+    if (s.learning) desc += s.learning;
+    if (s.devices.length && s.devices.every((d) => d.isSelf)) desc += ' 目前只有這台電腦。請在另一台電腦選同一個資料夾並按「立即同步」。';
   }
   $('#sync-status-title').textContent = title;
   $('#sync-status-desc').textContent = desc;
@@ -626,7 +628,8 @@ $('#sync-now').addEventListener('click', async () => {
   const box = $('#sync-result');
   try {
     const r = await invoke('sync_now');
-    const lines = [`同步完成（${fmtTime(r.time)}）。`];
+    const lines = [`設定與詞庫同步完成（${fmtTime(r.time)}）。`];
+    if (r.learning) lines.push(r.learning);
     lines.push(r.devices.length
       ? `其他裝置：${r.devices.join('、')}。`
       : '還沒有其他裝置：在另一台電腦設定同一個資料夾，再同步一次。');

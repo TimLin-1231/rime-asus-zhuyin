@@ -34,8 +34,9 @@
 --   * when daohui_sync_request has changed (looked at, at most every
 --     asus_sync/check_seconds, default 3, on a key press): installation.yaml
 --     is read again, then import and export
---   * export alone when something was learned and the last export is
---     asus_sync/export_minutes (default 30) old, on a key press
+--   * when there are peers or new local data, recheck on the first key
+--     after a pause every asus_sync/export_minutes (default 30). Drive
+--     may deliver the other computer's snapshot after a scheduled run.
 --   Lua only runs on key presses and new sessions: a request written while
 --   nobody types is handled at the next key (or at the next IME start), and
 --   what does not fit into a moment goes on at the keys after it ("Work, a
@@ -85,6 +86,7 @@ local token         -- daohui_sync_request content handled last
 local check_every, export_every = 3, 30 * 60
 local last_check, last_export, last_key_at = 0, 0, 0
 local last_body = nil  -- cached body of our last written snapshot (avoids slow cloud read)
+local has_peers = false
 local dirty = false
 local warned = false
 
@@ -371,15 +373,16 @@ local function merge(db, text, key, v, now)
   return true
 end
 
--- Merge one other device's snapshot (in a job); true when local data changed.
+-- True when changed, false when checked and unchanged, nil when not ready.
 local function import(peer, now)
   local db = learn.db()
   wait_for_idle()
   local text = read_file(join(join(cfg.root, peer), SNAPSHOT))
-  if not text then return false end
+  if not text then return nil end
   local header = text:match("^([^\r\n]*)\r?\n")
   local id = header and header:match(HEADER)
-  if not id or id == cfg.id or db:fetch(MARK .. peer) == header then return false end
+  if id ~= peer or id == cfg.id then return nil end
+  if db:fetch(MARK .. peer) == header then return false end
   -- First only look: is the file complete, where are its tombstones, and where
   -- the lines that differ from what is stored here (after the first sync, few).
   -- Positions, not strings: thousands of strings kept from key press to key
@@ -401,7 +404,7 @@ local function import(peer, now)
       end
     end
   end
-  if not complete then return false end  -- (still being written or synced)
+  if not complete then return nil end  -- (still being written or synced)
   local function each(positions, apply)
     local changed = false
     for _, at in ipairs(positions) do
@@ -461,13 +464,13 @@ local function write_snapshot(body, now)
   local f = io.open(tmp, "wb")
   if not f and make_dir() then f = io.open(tmp, "wb") end
   if not f then return false end
-  f:write(MAGIC, "\t", cfg.id, "\t", tostring(now), "\n", body)
-  f:close()
+  local wrote = f:write(MAGIC, "\t", cfg.id, "\t", tostring(now), "\n", body)
+  if not f:close() or not wrote then os.remove(tmp); return false end
   if os.rename(tmp, cfg.own) then return true end
   local bak = cfg.own .. ".bak"  -- (Windows: no rename over a file)
   os.remove(bak)
   local moved_old = os.rename(cfg.own, bak)
-  if not moved_old then os.remove(cfg.own) end
+  if not moved_old then os.remove(tmp); return false end
   if not os.rename(tmp, cfg.own) then
     if moved_old then os.rename(bak, cfg.own) end
     os.remove(tmp)
@@ -521,9 +524,20 @@ local function export(now)
     local first = old and old:find("\n", 1, true)
     if first and old:sub(first + 1) == body then last_body = body end
   end
-  if last_body == body then return end
-  if write_snapshot(body, now) then last_body = body
-  else dirty = true end  -- (a folder that is away now may be back in half an hour)
+  if last_body == body then return n end
+  if write_snapshot(body, now) then last_body = body; return n end
+  dirty = true  -- (a folder that is away now may be back in half an hour)
+end
+
+-- Local only. Match the request, not just the previous file's date: a
+-- successful sync can legitimately leave the snapshot itself unchanged.
+local function receipt(request, count, checked, pending)
+  local seq = (request or ""):match("^(%d+)[\r\n]")
+  if not seq then return end
+  local f = io.open(join(rime_api.get_user_data_dir(), "daohui_learn_status"), "wb")
+  if not f then return end
+  f:write(table.concat({ cfg.id, seq, os.time(), count or -1, checked, pending }, "\t"), "\n")
+  f:close()
 end
 
 -- Import from every other device, then export (in a job).
@@ -550,17 +564,20 @@ local function run(now, request)
   end
   q = nil
   collectgarbage()
-  local changed = false
+  has_peers = #peers > 0
+  local changed, checked = false, 0
   for _, p in ipairs(peers) do
     local ok, hit = pcall(import, p, now)
     if not ok then warn("import from " .. p .. ": " .. tostring(hit)) end
+    if ok and hit ~= nil then checked = checked + 1 end
     changed = (ok and hit) or changed
   end
   if changed then
     wait_for_idle()
     learn.reload()
   end
-  export(now)
+  local count = export(now)
+  receipt(request, count, checked, #peers - checked)
 end
 
 -- API for asus_learn.lua -------------------------------------------------------
@@ -598,8 +615,8 @@ function M.tick(composing)
     configure()
     job = nil
     if cfg then begin(function() run(now, request) end, TURN_MS.request) end
-  elseif cfg and not job and dirty and paused and now - last_export >= export_every then
-    begin(function() export(now) end, TURN_MS.idle)
+  elseif cfg and not job and (dirty or has_peers) and paused and now - last_export >= export_every then
+    begin(function() run(now, token) end, TURN_MS.idle)
   end
 end
 

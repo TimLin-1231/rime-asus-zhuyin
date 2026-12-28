@@ -32,6 +32,8 @@ rime/user.yaml
 # DaoHui sync (app/daohui-settings/SYNC.md): other devices' words, state, log
 rime/terra_pinyin.synced.dict.yaml
 rime/daohui_sync_request
+rime/daohui_sync_request.tmp
+rime/daohui_learn_status
 rime/daohui_sync_state.json
 rime/daohui_sync.lock
 rime/log/

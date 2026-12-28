@@ -45,6 +45,7 @@ SYNC_C = Path(r"D:\.rime-harness\sync-test\test_sync_c")
 SYNC_D = Path(r"D:\.rime-harness\sync-test\test_sync_d")
 DEVICES = {"a": "dev-a", "b": "dev-b", "c": "dev-c", "d": "dev-d"}
 REQUEST = "daohui_sync_request"
+RECEIPT = "daohui_learn_status"
 APP, TEACH = "請重新啟動應用程式", "我把程式碼上傳到伺服器了"
 HALF_LIFE = 90 * 86400
 BIG, PAIRS = 20000, 300  # dev-z's words, and its corrections that it forgets later
@@ -231,11 +232,38 @@ def step_a1() -> None:
 
 def step_b1(before: str) -> None:
     s = Step("b")
+    receipt = read(user("b") / RECEIPT).strip().split("\t")
+    s.check("a completed learning sync reports the request and checked peers, without words",
+            len(receipt) == 6 and receipt[:2] == ["dev-b", "1"] and receipt[4:] == ["1", "0"]
+            and receipt[3] == str(len(lines_of(read(snapshot_path("b"))))))
     after, comment = s.top(APP)
     s.check("a correction learned on A applies on B after a sync (學)",
             after == APP and comment.startswith("學") and before != APP, f"{after} {comment} (before {before})")
     s.check("...and A's English word", s.t.preview("kubectl") == "kubectl", s.t.preview("kubectl"))
     s.finish({"snap": read(snapshot_path("b"))})
+
+
+def step_late() -> None:
+    s = Step("b")
+    # Drive delivers the file after the request. No new local learning, no
+    # new request: an idle check must retry, even if no key was committed.
+    request("b", 10, "dev-a", "dev-late")
+    s.poke()
+    s.check("a missing peer is reported separately", read(user("b") / RECEIPT).endswith("\t1\t1\n"))
+    stamp = int(time.time())
+    late = SYNC / "daohui" / "dev-late" / "asus_learn.txt"
+    put_snapshot(SYNC, "dev-late", stamp, {"e\tlateword": f"lateword 2.000 {stamp}"})
+    valid = late.read_bytes()
+    late.write_bytes(valid.replace(b"dev-late", b"dev-wrong").replace(b"lateword", b"misplaced"))
+    request("b", 11, "dev-a", "dev-late")
+    s.poke()
+    s.check("a misplaced snapshot is not imported", "e\tmisplaced" not in s.dump())
+    late.write_bytes(valid)
+    time.sleep(2.1)
+    s.poke()
+    s.check("idle refresh imports a late snapshot without a new request", "e\tlateword" in s.dump())
+    s.check("the retry confirms both peers", read(user("b") / RECEIPT).endswith("\t2\t0\n"))
+    s.finish()
 
 
 def step_a2() -> None:
@@ -305,6 +333,7 @@ def step_c1() -> None:
     s.r.key("Delete", SHIFT_MASK); s.r.clear()
     request("c", 2, "dev-a")
     s.poke()
+    s.check("no receipt before a sync folder is configured", not (user("c") / RECEIPT).exists())
     dump = s.dump()
     # The settings app sets a folder while the input method runs: librime
     # itself still has the old one.
@@ -313,6 +342,7 @@ def step_c1() -> None:
     path.write_bytes("\n".join([*rows, f'sync_dir: "{SYNC_C.as_posix()}"', ""]).encode())
     request("c", 3)
     s.poke()
+    s.check("a receipt only after opting in", read(user("c") / RECEIPT).startswith("dev-c\t3\t"))
     s.finish({"dump": dump, "late": read(SYNC_C / "daohui" / "dev-c" / "asus_learn.txt")})
 
 
@@ -369,7 +399,7 @@ def step_a4() -> None:
 
 STEPS = {"a1": step_a1, "b1": step_b1, "a2": step_a2, "b2": step_b2, "a3": step_a3, "c1": step_c1,
          "d1": step_d1, "d2": step_d2,
-         "rime_sync": step_rime_sync, "a4": step_a4}
+         "rime_sync": step_rime_sync, "a4": step_a4, "late": step_late}
 
 
 # --------------------------------------------------------------------- main
@@ -423,8 +453,9 @@ def setup() -> None:
             inst += 'sync_dir: "' + str(SYNC).replace("\\", "\\\\") + '"\n'
         elif dev == "d":
             inst += f'sync_dir: "{SYNC_D.as_posix()}"\n'
+        patch = custom + ("  asus_sync/export_minutes: 0\n" if dev == "b" else "")
         rh.stage_user_dir(f"sync-{dev}", "project", extra={
-            "installation.yaml": inst, "asus_zhuyin.custom.yaml": custom, "lua/asus_dbdump.lua": DUMPER})
+            "installation.yaml": inst, "asus_zhuyin.custom.yaml": patch, "lua/asus_dbdump.lua": DUMPER})
         # (The settings app makes the device folders; also C's, so that a
         # wrong write would land somewhere.)
         (SYNC_D if dev == "d" else SYNC).joinpath("daohui", did).mkdir(parents=True, exist_ok=True)
@@ -495,10 +526,10 @@ def main() -> int:
     c1 = run("c1")
     c_new = {f for f in set(files(user("c"))) - c_before
              if not f.startswith(("build", "asus_learn.userdb", "terra_pinyin.userdb")) and f not in
-             ("dbdump.txt", "user.yaml", "installation.yaml")}
+             ("dbdump.txt", "user.yaml", "installation.yaml", RECEIPT)}
     check("no sync_dir: nothing is written to the sync folder", files(SYNC) == sync_before,
           str(set(files(SYNC)) ^ set(sync_before)))
-    check("...nor any sync file in the user folder", not c_new, str(c_new))
+    check("...only the expected files after opting in", not c_new, str(c_new))
     cd = c1.get("dump", {})
     check("...no tombstones, nothing imported",
           cd and not any(k.startswith(("~\t", "\x02")) for k in cd) and "e\tkubectl" not in cd,
@@ -547,6 +578,7 @@ def main() -> int:
           ours and all(after.get(k) == v for k, v in ours.items()),
           str([(k, v, after.get(k)) for k, v in ours.items() if after.get(k) != v][:3]))
     check("...A's snapshot is unchanged by it", a4.get("snap") == a3.get("again"))
+    run("late")
 
     width = max(len(n) for n, _, _ in RESULTS)
     failed = 0
