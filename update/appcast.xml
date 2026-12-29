@@ -15,6 +15,27 @@
     <description>島輝輸入法 Windows 版更新</description>
     <language>zh-TW</language>
     <item>
+      <title>島輝 0.17.4.24</title>
+      <pubDate>Tue, 29 Dec 2026 02:14:10 +0000</pubDate>
+      <sparkle:version>0.17.4.24</sparkle:version>
+      <sparkle:shortVersionString>0.17.4.24</sparkle:shortVersionString>
+      <sparkle:releaseNotesLink xml:lang="zh-TW">https://github.com/TimLin-1231/daohui-weasel/releases/tag/v0.17.4.24</sparkle:releaseNotesLink>
+      <description><![CDATA[
+        <ul>
+          <li>修正同步資料夾名稱含中文時，學到的字詞沒有更新的問題。大量學習紀錄會分批合併。</li>
+          <li>雲端檔案晚到時會再檢查。「島輝設定」會分開顯示學習快照和詞庫同步的進度。</li>
+          <li>升級至 librime 1.19.0，首次使用時會重建舊索引並保留學習資料。更新後請重新開啟正在使用的程式。</li>
+        </ul>
+      ]]></description>
+      <enclosure url="https://github.com/TimLin-1231/daohui-weasel/releases/download/v0.17.4.24/daohui-0.17.4.24-installer.exe"
+                 sparkle:version="0.17.4.24"
+                 sparkle:os="windows"
+                 sparkle:installerArguments="/S"
+                 length="18735171"
+                 type="application/octet-stream"
+                 daohui:sha256="173cda3bbc63f1d6b5adf41f60d7754422012874c2fc3509456783b151d8e36a" />
+    </item>
+    <item>
       <title>島輝 0.17.4.23</title>
       <pubDate>Wed, 23 Dec 2026 06:52:54 +0000</pubDate>
       <sparkle:version>0.17.4.23</sparkle:version>
